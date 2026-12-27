@@ -10,7 +10,41 @@ permissions:
   contents: write
 
 jobs:
+  verify-tag:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify version matches Git tag
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const tag = process.env.TAG_NAME;
+            const expected = tag.replace(/^v/, "");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+            const tauri = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8")).version;
+            const cargoToml = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
+            const cargoMatch = cargoToml.match(/^version\s*=\s*"([^"]+)"/m);
+            const cargo = cargoMatch ? cargoMatch[1] : "<missing>";
+            const mismatches = [
+              ["package.json", pkg],
+              ["src-tauri/tauri.conf.json", tauri],
+              ["src-tauri/Cargo.toml", cargo],
+            ].filter(([, v]) => v !== expected);
+            if (mismatches.length > 0) {
+              console.error(`Tag ${tag} expects version ${expected}, but found mismatches:`);
+              for (const [file, v] of mismatches) console.error(`  - ${file}: ${v}`);
+              process.exit(1);
+            }
+            console.log(`All version manifests match ${tag} (${expected}).`);
+          '
+
   build:
+    needs: [verify-tag]
+    if: always() && (needs.verify-tag.result == 'success' || needs.verify-tag.result == 'skipped')
     strategy:
       fail-fast: false
       matrix:
@@ -29,16 +63,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
       - name: Install Linux Tauri dependencies
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libasound2-dev libdbus-1-dev libsecret-1-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libasound2-dev libdbus-1-dev libsecret-1-dev
 
       - name: Install frontend dependencies
         run: npm ci
@@ -66,12 +105,16 @@ jobs:
               fs.writeFileSync("src-tauri/tauri.updater.conf.json", JSON.stringify(cfg, null, 2));
             '
             echo "extra_args=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
             echo "RUSTWATCH_UPDATER_ENABLED=1" >> "$GITHUB_ENV"
           else
             echo "extra_args=" >> "$GITHUB_OUTPUT"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: tauri-apps/tauri-action@v0
+      - name: Build and draft GitHub Release
+        if: github.ref_type == 'tag'
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -80,5 +123,17 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "RustWatch Desktop ${{ github.ref_name }}"
           releaseDraft: true
-          includeUpdaterJson: true
+          generateReleaseNotes: true
+          uploadUpdaterJson: ${{ steps.updater.outputs.enabled == 'true' }}
+          args: ${{ matrix.args }} ${{ steps.updater.outputs.extra_args }}
+
+      - name: Dry-run build (workflow_dispatch)
+        if: github.ref_type != 'tag'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          uploadWorkflowArtifacts: true
           args: ${{ matrix.args }} ${{ steps.updater.outputs.extra_args }}

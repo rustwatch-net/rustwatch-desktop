@@ -60,7 +60,7 @@ impl SharedCore {
         let saved = load_saved_credential();
         let signed_in = saved.is_some();
         let http = Client::builder()
-            .user_agent("rustwatch-desktop/0.1.0")
+            .user_agent(concat!("rustwatch-desktop/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(15))
             .build()
             .expect("reqwest client build failed");

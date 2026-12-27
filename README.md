@@ -2,6 +2,15 @@
 
 Source-available, cross-platform desktop companion for [RustWatch](https://rustwatch.net) (Windows, macOS, and Linux X11/Wayland).
 
+## Download
+Download the latest prebuilt installer from [**GitHub Releases**](https://github.com/sjmdev86/rustwatch-desktop/releases/latest):
+
+- **Windows:** `.msi` or `-setup.exe`
+- **macOS (Apple Silicon & Intel):** universal `.dmg`
+- **Linux:** `.AppImage`, `.deb`, or `.rpm`
+
+> **First-run OS warnings (unsigned builds):** Early releases are not yet notarized with Apple or Authenticode-signed for Windows. On Windows SmartScreen, click **More info → Run anyway**. On macOS, if Gatekeeper reports the app is damaged or from an unidentified developer, drag it to `/Applications` and run `xattr -cr "/Applications/RustWatch Desktop.app"`.
+
 ## Features
 - **Zero-config PKCE sign-in:** Opens `rustwatch.net` in your browser, approves a scoped read-only desktop credential (`rwd_`), and stores it in your OS keychain (`keyring`). No secrets are bundled in this repository and no credentials ever enter WebView JavaScript.
 - **Individual per-tracker notifications:** Pick your active wipe and toggle Online, Offline, Rename alerts, and overlay visibility per tracker without altering shared guild settings. Defaults to Online, Offline, and Renames ON.
@@ -24,7 +33,7 @@ RUSTWATCH_BASE_URL=http://localhost:5173 npm run tauri dev
 ## Signed Auto-Updater (GitHub Releases)
 Release builds automatically enable silent background updates (checks `latest.json` on startup and every 4 hours, downloads signed updates, and performs a focus-free tray relaunch once idle) when these GitHub Actions secrets are set:
 
-1. Generate a Minisign keypair once on your machine:
+1. Generate a Minisign keypair once on your machine (back up the private key and password safely):
    ```bash
    npx tauri signer generate -w ~/.tauri/rustwatch-desktop.key
    ```
@@ -32,6 +41,14 @@ Release builds automatically enable silent background updates (checks `latest.js
    - `TAURI_SIGNING_PRIVATE_KEY`: full contents of `~/.tauri/rustwatch-desktop.key`
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: password you chose (if any)
    - `TAURI_SIGNING_PUBLIC_KEY`: full contents of `~/.tauri/rustwatch-desktop.key.pub`
+
+## Releasing
+1. Bump the version consistently in `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` (and merge to `main`).
+2. Tag `main` with `vX.Y.Z` (e.g., `git tag v0.1.0 && git push origin v0.1.0`).
+3. GitHub Actions validates the version match, builds all platforms, and creates a Draft Release with `latest.json`. Inspect the assets and publish the release.
+
+## Mirror & Bug Reports
+This GitHub repository is a read-only mirror of `main` used for public source inspection and prebuilt releases. Bug reports and feedback are welcome in [GitHub Issues](https://github.com/sjmdev86/rustwatch-desktop/issues); pull requests are not accepted on this mirror.
 
 ## License
 Copyright (c) 2026 RustWatch. Licensed under the [PolyForm Strict License 1.0.0](./LICENSE) (source-available, noncommercial, no changes or redistribution). This source code is published so users can inspect it and build unmodified copies for personal use with RustWatch.
