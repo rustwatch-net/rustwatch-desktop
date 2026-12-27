@@ -1,0 +1,100 @@
+export type MemberStatus = 'online' | 'on-other-server' | 'offline' | 'private' | 'unknown';
+
+export interface DesktopWipe {
+    id: string;
+    name: string | null;
+    guildId: string;
+    guildName: string | null;
+    serverIp: string | null;
+    serverPort: number | null;
+    activatedAt: string | null;
+}
+
+export interface TrackerMember {
+    id: string;
+    name: string;
+    status: MemberStatus;
+    statusSince: string | null;
+}
+
+export interface DesktopTracker {
+    id: string;
+    name: string;
+    clanTag: string | null;
+    groupId: string | null;
+    isActive: boolean;
+    onlineCount: number | null;
+    totalCount: number;
+    members: TrackerMember[];
+}
+
+export interface TrackerAlertPrefs {
+    notifyOnline: boolean;
+    notifyOffline: boolean;
+    notifyNameChange: boolean;
+    showInOverlay: boolean;
+}
+
+export interface ActiveAlarmBanner {
+    incidentId: string;
+    alarmId: string;
+    alarmName: string;
+    lastTriggeredAt: string;
+    triggerCount: number;
+}
+
+export interface MonitorInfo {
+    id: string;
+    label: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    isPrimary: boolean;
+}
+
+export interface DesktopFeedEvent {
+    id: string;
+    eventType: 'join' | 'leave';
+    playerName: string;
+    createdAt: string;
+    trackerNames: string[];
+    bmHidden: boolean;
+    bmPremium: boolean;
+}
+
+export interface DesktopAppState {
+    signedIn: boolean;
+    connectionStatus: 'signed_out' | 'connecting' | 'connected' | 'reconnecting' | 'degraded';
+    statusMessage: string | null;
+    wipes: DesktopWipe[];
+    selectedWipeId: string | null;
+    presenceKnown: boolean;
+    trackersAvailable: boolean;
+    alarmsAvailable: boolean;
+    trackers: DesktopTracker[];
+    trackerPrefs: Record<string, TrackerAlertPrefs>;
+    raidAlarmEnabled: boolean;
+    raidSirenVolume: number;
+    raidAlarmSound: string;
+    overlayVisible: boolean;
+    overlayLocked: boolean;
+    overlayOpacity: number;
+    overlayTextOpacity: number;
+    overlayScale: number;
+    overlayShowTracked: boolean;
+    overlayShowServerPop: boolean;
+    overlayShowBmPremium: boolean;
+    overlayFeedEnabled: boolean;
+    overlayFeedSlots: number;
+    overlayMonitorId: string | null;
+    monitors: MonitorInfo[];
+    notificationsPaused: boolean;
+    uniqueOnlineCount: number | null;
+    serverPlayers: number | null;
+    serverMaxPlayers: number | null;
+    serverHiddenPlayers: number | null;
+    recentFeed: DesktopFeedEvent[];
+    activeRaidBanner: ActiveAlarmBanner | null;
+    sirenPlaying: boolean;
+}

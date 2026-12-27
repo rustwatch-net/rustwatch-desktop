@@ -1,0 +1,950 @@
+mod alerts;
+mod auth;
+mod state;
+mod stream;
+mod updater;
+
+use alerts::{send_notification, SirenController};
+use auth::{
+    base_url, clear_saved_credential_async, load_saved_credential, refresh_access_token,
+    run_pkce_sign_in, save_credential_async, sign_out_remote, AccessToken, RefreshError,
+};
+use reqwest::Client;
+use serde::Deserialize;
+use state::{
+    compute_unique_online_count, ActiveAlarmBanner, ConnectionStatus, DesktopAppState,
+    DesktopFeedEvent, DesktopTracker, DesktopWipe, MonitorInfo, PersistedConfig, RaidAlarmSound,
+    TrackerAlertPrefs,
+};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use stream::spawn_wipe_stream;
+use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_opener::OpenerExt;
+
+pub struct CoreInner {
+    pub credential: Option<String>,
+    pub access_token: Option<AccessToken>,
+    pub connection_status: ConnectionStatus,
+    pub status_message: Option<String>,
+    pub wipes: Vec<DesktopWipe>,
+    pub presence_known: bool,
+    pub trackers_available: bool,
+    pub alarms_available: bool,
+    pub trackers: Vec<DesktopTracker>,
+    pub server_players: Option<u32>,
+    pub server_max_players: Option<u32>,
+    pub server_hidden_players: Option<u32>,
+    pub recent_feed: Vec<DesktopFeedEvent>,
+    pub active_raid_banner: Option<ActiveAlarmBanner>,
+    pub monitors: Vec<MonitorInfo>,
+    pub config: PersistedConfig,
+    stream_cancel: Option<tokio::sync::watch::Sender<bool>>,
+}
+
+pub struct SharedCore {
+    pub http: Client,
+    pub siren: SirenController,
+    pub inner: Mutex<CoreInner>,
+    save_lock: Mutex<()>,
+    geometry_save_gen: AtomicU64,
+}
+
+impl SharedCore {
+    fn new() -> Self {
+        let config = PersistedConfig::load();
+        let saved = load_saved_credential();
+        let signed_in = saved.is_some();
+        let http = Client::builder()
+            .user_agent("rustwatch-desktop/0.1.0")
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .expect("reqwest client build failed");
+        Self {
+            http,
+            siren: SirenController::default(),
+            save_lock: Mutex::new(()),
+            geometry_save_gen: AtomicU64::new(0),
+            inner: Mutex::new(CoreInner {
+                credential: saved,
+                access_token: None,
+                connection_status: if signed_in {
+                    ConnectionStatus::Connecting
+                } else {
+                    ConnectionStatus::SignedOut
+                },
+                status_message: None,
+                wipes: Vec::new(),
+                presence_known: false,
+                trackers_available: true,
+                alarms_available: true,
+                trackers: Vec::new(),
+                server_players: None,
+                server_max_players: None,
+                server_hidden_players: None,
+                recent_feed: Vec::new(),
+                active_raid_banner: None,
+                monitors: Vec::new(),
+                config,
+                stream_cancel: None,
+            }),
+        }
+    }
+
+    pub fn lock_inner(&self) -> MutexGuard<'_, CoreInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Synchronously serialize and atomically persist the latest config.
+    /// Safe to call right before app exit or restart.
+    pub fn save_config_sync(&self) {
+        let _io_guard = self
+            .save_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let snapshot = self.lock_inner().config.clone();
+        snapshot.save();
+    }
+
+    /// Persist the latest config on a blocking worker, serialized via `save_lock`
+    /// so rapid slider changes never race on the temp file or write stale state.
+    pub fn persist_config(self: &Arc<Self>) {
+        let core = Arc::clone(self);
+        tauri::async_runtime::spawn_blocking(move || core.save_config_sync());
+    }
+
+    /// Debounced save for high-frequency window move/resize events.
+    pub fn schedule_geometry_save(self: &Arc<Self>) {
+        let gen = self.geometry_save_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let core = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            if core.geometry_save_gen.load(Ordering::Acquire) == gen {
+                core.persist_config();
+            }
+        });
+    }
+
+    pub fn snapshot(&self) -> DesktopAppState {
+        let inner = self.lock_inner();
+        let tracker_prefs = inner
+            .config
+            .selected_wipe_id
+            .as_deref()
+            .and_then(|w| inner.config.tracker_prefs_by_wipe.get(w))
+            .cloned()
+            .unwrap_or_default();
+        let unique_online_count =
+            compute_unique_online_count(inner.presence_known, &inner.trackers, &tracker_prefs);
+        DesktopAppState {
+            signed_in: inner.credential.is_some(),
+            connection_status: inner.connection_status,
+            status_message: inner.status_message.clone(),
+            wipes: inner.wipes.clone(),
+            selected_wipe_id: inner.config.selected_wipe_id.clone(),
+            presence_known: inner.presence_known,
+            trackers_available: inner.trackers_available,
+            alarms_available: inner.alarms_available,
+            trackers: inner.trackers.clone(),
+            tracker_prefs,
+            raid_alarm_enabled: inner.config.raid_alarm_enabled,
+            raid_siren_volume: inner.config.raid_siren_volume,
+            raid_alarm_sound: inner.config.raid_alarm_sound,
+            overlay_visible: inner.config.overlay_visible,
+            overlay_locked: inner.config.overlay_locked,
+            overlay_opacity: inner.config.overlay_opacity,
+            overlay_text_opacity: inner.config.overlay_text_opacity,
+            overlay_scale: inner.config.overlay_scale,
+            overlay_show_tracked: inner.config.overlay_show_tracked,
+            overlay_show_server_pop: inner.config.overlay_show_server_pop,
+            overlay_show_bm_premium: inner.config.overlay_show_bm_premium,
+            overlay_feed_enabled: inner.config.overlay_feed_enabled,
+            overlay_feed_slots: inner.config.overlay_feed_slots,
+            overlay_monitor_id: inner.config.overlay_monitor_id.clone(),
+            monitors: inner.monitors.clone(),
+            notifications_paused: inner.config.notifications_paused,
+            unique_online_count,
+            server_players: inner.server_players,
+            server_max_players: inner.server_max_players,
+            server_hidden_players: inner.server_hidden_players,
+            recent_feed: inner.recent_feed.clone(),
+            active_raid_banner: inner.active_raid_banner.clone(),
+            siren_playing: self.siren.is_playing(),
+        }
+    }
+
+    pub fn emit_state(&self, app: &AppHandle) {
+        let snap = self.snapshot();
+        let _ = app.emit("state_updated", snap);
+    }
+
+    pub fn set_status(&self, app: &AppHandle, status: ConnectionStatus, message: Option<String>) {
+        {
+            let mut inner = self.lock_inner();
+            inner.connection_status = status;
+            inner.status_message = message;
+        }
+        self.emit_state(app);
+    }
+
+    pub fn clear_access_token(&self) {
+        let mut inner = self.lock_inner();
+        inner.access_token = None;
+    }
+
+    pub fn stop_stream(&self) {
+        let mut inner = self.lock_inner();
+        if let Some(tx) = inner.stream_cancel.take() {
+            let _ = tx.send(true);
+        }
+    }
+
+    fn restart_stream(self: &Arc<Self>, app: &AppHandle) {
+        self.stop_stream();
+        let wipe_id = {
+            let inner = self.lock_inner();
+            if inner.credential.is_none() {
+                return;
+            }
+            inner.config.selected_wipe_id.clone()
+        };
+        if let Some(wipe_id) = wipe_id {
+            let (tx, rx) = tokio::sync::watch::channel(false);
+            {
+                let mut inner = self.lock_inner();
+                inner.stream_cancel = Some(tx);
+                inner.trackers.clear();
+                inner.recent_feed.clear();
+                inner.server_players = None;
+                inner.server_max_players = None;
+                inner.server_hidden_players = None;
+                inner.presence_known = false;
+            }
+            spawn_wipe_stream(app.clone(), Arc::clone(self), wipe_id, rx);
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct WipesResponse {
+    wipes: Vec<DesktopWipe>,
+}
+
+async fn fetch_wipes_internal(app: &AppHandle, core: &Arc<SharedCore>) -> Result<(), String> {
+    let token = {
+        let inner = core.lock_inner();
+        match &inner.access_token {
+            Some(tok) if tok.expires_at > Instant::now() => Some(tok.token.clone()),
+            _ => None,
+        }
+    };
+    let access_token = match token {
+        Some(t) => t,
+        None => {
+            let cred = core
+                .lock_inner()
+                .credential
+                .clone()
+                .ok_or_else(|| "Not signed in".to_string())?;
+            match refresh_access_token(&core.http, &cred).await {
+                Ok(refreshed) => {
+                    let t = refreshed.token.clone();
+                    core.lock_inner().access_token = Some(refreshed);
+                    t
+                }
+                Err(RefreshError::Revoked) => {
+                    clear_saved_credential_async().await;
+                    {
+                        let mut inner = core.lock_inner();
+                        inner.credential = None;
+                        inner.access_token = None;
+                        inner.connection_status = ConnectionStatus::SignedOut;
+                    }
+                    core.emit_state(app);
+                    return Err("Session revoked. Please sign in again.".to_string());
+                }
+                Err(RefreshError::Transient(msg)) => return Err(msg),
+            }
+        }
+    };
+
+    let res = core
+        .http
+        .get(format!("{}/api/desktop/v1/wipes", base_url()))
+        .bearer_auth(&access_token)
+        .send()
+        .await
+        .map_err(|e| format!("Could not fetch wipes: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!("Wipes request failed ({})", res.status()));
+    }
+    let body: WipesResponse = res
+        .json()
+        .await
+        .map_err(|e| format!("Invalid wipes response: {e}"))?;
+
+    let cleared_selection = {
+        let mut inner = core.lock_inner();
+        inner.wipes = body.wipes;
+        if let Some(selected) = inner.config.selected_wipe_id.clone() {
+            if !inner.wipes.iter().any(|w| w.id == selected) {
+                inner.config.selected_wipe_id = None;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    if cleared_selection {
+        core.persist_config();
+    }
+    core.emit_state(app);
+    Ok(())
+}
+
+fn discover_monitors(app: &AppHandle) -> Vec<MonitorInfo> {
+    let primary = app.primary_monitor().ok().flatten();
+    let primary_pos = primary.as_ref().map(|m| (m.position().x, m.position().y));
+    let Ok(list) = app.available_monitors() else {
+        return Vec::new();
+    };
+    list.into_iter()
+        .enumerate()
+        .map(|(idx, m)| {
+            let pos = m.position();
+            let size = m.size();
+            let is_primary = primary_pos == Some((pos.x, pos.y));
+            let raw_name = m
+                .name()
+                .cloned()
+                .unwrap_or_else(|| format!("Monitor {}", idx + 1));
+            let id = format!("{raw_name}:{}:{}", pos.x, pos.y);
+            let label = if is_primary {
+                format!("{raw_name} ({}x{}, Primary)", size.width, size.height)
+            } else {
+                format!("{raw_name} ({}x{})", size.width, size.height)
+            };
+            MonitorInfo {
+                id,
+                label,
+                x: pos.x,
+                y: pos.y,
+                width: size.width,
+                height: size.height,
+                is_primary,
+            }
+        })
+        .collect()
+}
+
+fn apply_overlay_position(app: &AppHandle, x: i32, y: i32) {
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
+    }
+}
+
+fn apply_overlay_size_from_config(app: &AppHandle, config: &PersistedConfig) {
+    let Some(overlay) = app.get_webview_window("overlay") else {
+        return;
+    };
+    let was_locked = config.overlay_locked;
+    if was_locked {
+        // GTK3/Linux can ignore programmatic resizes while `resizable == false`.
+        let _ = overlay.set_resizable(true);
+    }
+
+    if let (Some(w), Some(h)) = (config.overlay_width, config.overlay_height) {
+        let _ = overlay.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(
+            w.max(100),
+            h.max(24),
+        )));
+    } else {
+        let scale = config.overlay_scale.clamp(0.5, 2.0) as f64;
+        let has_header = config.overlay_show_tracked
+            || config.overlay_show_server_pop
+            || config.overlay_show_bm_premium;
+        let has_any = has_header || config.overlay_feed_enabled;
+
+        let base_width: f64 = if config.overlay_feed_enabled {
+            320.0
+        } else if !has_any {
+            210.0
+        } else {
+            let mut w: f64 = 38.0;
+            if config.overlay_show_tracked {
+                w += 145.0;
+            }
+            if config.overlay_show_server_pop {
+                w += 72.0;
+            }
+            if config.overlay_show_bm_premium {
+                w += 68.0;
+            }
+            w.max(120.0)
+        };
+
+        let slots = config.overlay_feed_slots.clamp(1, 10) as f64;
+        let base_height: f64 = if !has_any {
+            38.0
+        } else {
+            let header_h: f64 = if has_header { 40.0 } else { 0.0 };
+            let feed_h: f64 = if config.overlay_feed_enabled {
+                (if has_header { 10.0 } else { 12.0 }) + (slots * 25.0)
+            } else {
+                0.0
+            };
+            (header_h + feed_h).max(38.0)
+        };
+
+        let width = (base_width * scale).round().max(100.0);
+        let height = (base_height * scale).round().max(24.0);
+        let _ = overlay.set_size(tauri::Size::Logical(tauri::LogicalSize::new(width, height)));
+    }
+
+    if was_locked {
+        let _ = overlay.set_resizable(false);
+    }
+}
+
+fn sync_overlay_window(app: &AppHandle, visible: bool, locked: bool) {
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.set_resizable(!locked);
+        if visible {
+            let _ = overlay.show();
+            // On Linux GTK3/tao, `set_ignore_cursor_events(true)` panics if called
+            // before the GdkWindow is realized; defer briefly until after `show()`.
+            let overlay_clone = overlay.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                if overlay_clone.is_visible().unwrap_or(false) {
+                    let _ = overlay_clone.set_ignore_cursor_events(locked);
+                }
+            });
+        } else {
+            let _ = overlay.set_ignore_cursor_events(false);
+            let _ = overlay.hide();
+        }
+    }
+}
+
+#[tauri::command]
+fn get_state(core: State<'_, Arc<SharedCore>>) -> DesktopAppState {
+    core.snapshot()
+}
+
+#[tauri::command]
+async fn sign_in(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<(), String> {
+    let app_for_open = app.clone();
+    let (credential, access) = run_pkce_sign_in(&core.http, move |url| {
+        app_for_open
+            .opener()
+            .open_url(url, None::<&str>)
+            .map_err(|e| format!("Could not open browser: {e}"))
+    })
+    .await?;
+
+    // Persist in OS keychain off the async worker pool; if locked/unavailable, still allow
+    // session-only login without falling back to plaintext disk storage.
+    let keyring_note = match save_credential_async(credential.clone()).await {
+        Ok(()) => None,
+        Err(msg) => Some(format!("Session-only sign-in ({msg})")),
+    };
+
+    {
+        let mut inner = core.lock_inner();
+        inner.credential = Some(credential);
+        inner.access_token = Some(access);
+        inner.status_message = keyring_note;
+    }
+    let shared = Arc::clone(core.inner());
+    let _ = fetch_wipes_internal(&app, &shared).await;
+    shared.restart_stream(&app);
+    shared.emit_state(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn sign_out(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<(), String> {
+    core.stop_stream();
+    core.siren.silence();
+    let cred = {
+        let mut inner = core.lock_inner();
+        inner.access_token = None;
+        inner.wipes.clear();
+        inner.trackers.clear();
+        inner.recent_feed.clear();
+        inner.server_players = None;
+        inner.server_max_players = None;
+        inner.server_hidden_players = None;
+        inner.active_raid_banner = None;
+        inner.connection_status = ConnectionStatus::SignedOut;
+        inner.status_message = None;
+        inner.credential.take()
+    };
+    clear_saved_credential_async().await;
+    if let Some(c) = cred {
+        sign_out_remote(&core.http, &c).await;
+    }
+    sync_overlay_window(&app, false, true);
+    core.emit_state(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn refresh_wipes(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<(), String> {
+    let shared = Arc::clone(core.inner());
+    fetch_wipes_internal(&app, &shared).await
+}
+
+#[tauri::command]
+fn select_wipe(app: AppHandle, core: State<'_, Arc<SharedCore>>, wipe_id: Option<String>) {
+    {
+        let mut inner = core.lock_inner();
+        inner.config.selected_wipe_id = wipe_id;
+        inner.active_raid_banner = None;
+    }
+    let shared = Arc::clone(core.inner());
+    shared.persist_config();
+    shared.restart_stream(&app);
+    let snap = shared.snapshot();
+    sync_overlay_window(
+        &app,
+        snap.signed_in && snap.selected_wipe_id.is_some() && snap.overlay_visible,
+        snap.overlay_locked,
+    );
+    shared.emit_state(&app);
+}
+
+#[tauri::command]
+fn set_tracker_prefs(
+    app: AppHandle,
+    core: State<'_, Arc<SharedCore>>,
+    tracker_id: String,
+    prefs: TrackerAlertPrefs,
+) {
+    let updated = {
+        let mut inner = core.lock_inner();
+        if let Some(wipe_id) = inner.config.selected_wipe_id.clone() {
+            let map: &mut HashMap<String, TrackerAlertPrefs> = inner
+                .config
+                .tracker_prefs_by_wipe
+                .entry(wipe_id)
+                .or_default();
+            map.insert(tracker_id, prefs);
+            true
+        } else {
+            false
+        }
+    };
+    if updated {
+        core.inner().persist_config();
+    }
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn set_raid_alarm_config(
+    app: AppHandle,
+    core: State<'_, Arc<SharedCore>>,
+    enabled: bool,
+    volume: f32,
+    sound: RaidAlarmSound,
+) {
+    {
+        let mut inner = core.lock_inner();
+        inner.config.raid_alarm_enabled = enabled;
+        inner.config.raid_siren_volume = volume.clamp(0.05, 1.0);
+        inner.config.raid_alarm_sound = sound;
+    }
+    core.inner().persist_config();
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn preview_raid_sound(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
+    let (sound, volume) = {
+        let inner = core.lock_inner();
+        (inner.config.raid_alarm_sound, inner.config.raid_siren_volume)
+    };
+    core.siren.play_raid_siren(sound, volume);
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn test_raid_alarm(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
+    let (sound, volume) = {
+        let inner = core.lock_inner();
+        (inner.config.raid_alarm_sound, inner.config.raid_siren_volume)
+    };
+    send_notification(
+        &app,
+        "TEST RAID ALARM",
+        "Testing RustWatch Desktop raid alarm siren and critical notification.",
+        true,
+    );
+    core.siren.play_raid_siren(sound, volume);
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn silence_raid_alarm(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
+    core.siren.silence();
+    {
+        let mut inner = core.lock_inner();
+        inner.active_raid_banner = None;
+    }
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn set_notifications_paused(app: AppHandle, core: State<'_, Arc<SharedCore>>, paused: bool) {
+    {
+        let mut inner = core.lock_inner();
+        inner.config.notifications_paused = paused;
+    }
+    core.inner().persist_config();
+    if let Some(item) = app.try_state::<CheckMenuItem<tauri::Wry>>() {
+        let _ = item.set_checked(paused);
+    }
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn set_overlay_visible(app: AppHandle, core: State<'_, Arc<SharedCore>>, visible: bool) {
+    let locked = {
+        let mut inner = core.lock_inner();
+        inner.config.overlay_visible = visible;
+        inner.config.overlay_locked
+    };
+    core.inner().persist_config();
+    sync_overlay_window(&app, visible, locked);
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn set_overlay_locked(app: AppHandle, core: State<'_, Arc<SharedCore>>, locked: bool) {
+    let visible = {
+        let mut inner = core.lock_inner();
+        inner.config.overlay_locked = locked;
+        inner.config.overlay_visible
+    };
+    core.inner().persist_config();
+    sync_overlay_window(&app, visible, locked);
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn set_overlay_opacity(
+    app: AppHandle,
+    core: State<'_, Arc<SharedCore>>,
+    opacity: f32,
+    text_opacity: f32,
+) {
+    {
+        let mut inner = core.lock_inner();
+        inner.config.overlay_opacity = opacity.clamp(0.0, 1.0);
+        inner.config.overlay_text_opacity = text_opacity.clamp(0.2, 1.0);
+    }
+    core.inner().persist_config();
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn set_overlay_scale(app: AppHandle, core: State<'_, Arc<SharedCore>>, scale: f32) {
+    let config_snapshot = {
+        let mut inner = core.lock_inner();
+        inner.config.overlay_scale = scale.clamp(0.5, 2.0);
+        inner.config.overlay_width = None;
+        inner.config.overlay_height = None;
+        inner.config.clone()
+    };
+    apply_overlay_size_from_config(&app, &config_snapshot);
+    core.inner().persist_config();
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn set_overlay_content(
+    app: AppHandle,
+    core: State<'_, Arc<SharedCore>>,
+    show_tracked: bool,
+    show_server_pop: bool,
+    show_bm_premium: bool,
+    feed_enabled: bool,
+    feed_slots: u8,
+) {
+    let config_snapshot = {
+        let mut inner = core.lock_inner();
+        inner.config.overlay_show_tracked = show_tracked;
+        inner.config.overlay_show_server_pop = show_server_pop;
+        inner.config.overlay_show_bm_premium = show_bm_premium;
+        inner.config.overlay_feed_enabled = feed_enabled;
+        inner.config.overlay_feed_slots = feed_slots.clamp(1, 10);
+        // Reset saved manual dimensions so the window fits the newly selected content cleanly.
+        inner.config.overlay_width = None;
+        inner.config.overlay_height = None;
+        inner.config.clone()
+    };
+    apply_overlay_size_from_config(&app, &config_snapshot);
+    core.inner().persist_config();
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn refresh_monitors(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
+    let monitors = discover_monitors(&app);
+    {
+        let mut inner = core.lock_inner();
+        inner.monitors = monitors;
+    }
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn set_overlay_monitor(app: AppHandle, core: State<'_, Arc<SharedCore>>, monitor_id: String) {
+    let monitors = discover_monitors(&app);
+    let target = monitors.iter().find(|m| m.id == monitor_id).cloned();
+    {
+        let mut inner = core.lock_inner();
+        inner.monitors = monitors;
+        if let Some(m) = &target {
+            let x = m.x + 24;
+            let y = m.y + 24;
+            inner.config.overlay_monitor_id = Some(m.id.clone());
+            inner.config.overlay_x = Some(x);
+            inner.config.overlay_y = Some(y);
+        }
+    }
+    if let Some(m) = target {
+        core.inner().persist_config();
+        apply_overlay_position(&app, m.x + 24, m.y + 24);
+    }
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn open_rustwatch_web(app: AppHandle) -> Result<(), String> {
+    app.opener()
+        .open_url(base_url(), None::<&str>)
+        .map_err(|e| format!("Failed to open browser: {e}"))
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let core = Arc::new(SharedCore::new());
+    let startup_core = Arc::clone(&core);
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }))
+        .manage(core)
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            sign_in,
+            sign_out,
+            refresh_wipes,
+            select_wipe,
+            set_tracker_prefs,
+            set_raid_alarm_config,
+            preview_raid_sound,
+            test_raid_alarm,
+            silence_raid_alarm,
+            set_notifications_paused,
+            set_overlay_visible,
+            set_overlay_locked,
+            set_overlay_opacity,
+            set_overlay_scale,
+            set_overlay_content,
+            refresh_monitors,
+            set_overlay_monitor,
+            open_rustwatch_web,
+        ])
+        .on_window_event(|window, event| {
+            // Closing the settings window hides to the system tray so raid alarms
+            // and login notifications keep running in the background.
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            } else if window.label() == "overlay" {
+                match event {
+                    WindowEvent::Moved(pos) => {
+                        let core = window.state::<Arc<SharedCore>>();
+                        {
+                            let mut inner = core.lock_inner();
+                            inner.config.overlay_x = Some(pos.x);
+                            inner.config.overlay_y = Some(pos.y);
+                        }
+                        core.inner().schedule_geometry_save();
+                    }
+                    WindowEvent::Resized(size) if size.width >= 80 && size.height >= 24 => {
+                        let core = window.state::<Arc<SharedCore>>();
+                        let updated = {
+                            let mut inner = core.lock_inner();
+                            if !inner.config.overlay_locked {
+                                inner.config.overlay_width = Some(size.width);
+                                inner.config.overlay_height = Some(size.height);
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if updated {
+                            core.inner().schedule_geometry_save();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .setup(move |app| {
+            // If we just relaunched after a silent background auto-update, keep the
+            // settings window hidden in the tray so we do not steal focus from the game.
+            let hide_main_once = {
+                let mut inner = startup_core.lock_inner();
+                if inner.config.start_hidden_once {
+                    inner.config.start_hidden_once = false;
+                    true
+                } else {
+                    false
+                }
+            };
+            if hide_main_once {
+                startup_core.persist_config();
+            }
+            if hide_main_once {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
+
+            if option_env!("RUSTWATCH_UPDATER_ENABLED").is_some() {
+                app.handle()
+                    .plugin(tauri_plugin_updater::Builder::new().build())?;
+                updater::spawn_auto_updater(app.handle().clone(), Arc::clone(&startup_core));
+            }
+
+            let initial_paused = startup_core.lock_inner().config.notifications_paused;
+            let show_item = MenuItem::with_id(app, "show", "Open Settings", true, None::<&str>)?;
+            let pause_item = CheckMenuItemBuilder::with_id("pause_notifications", "Pause Notifications")
+                .checked(initial_paused)
+                .build(app)?;
+            app.manage(pause_item.clone());
+            let overlay_item = MenuItem::with_id(app, "toggle_overlay", "Toggle Overlay", true, None::<&str>)?;
+            let web_item = MenuItem::with_id(app, "open_web", "Open RustWatch", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(
+                app,
+                &[&show_item, &pause_item, &overlay_item, &web_item, &quit_item],
+            )?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("rustwatch-tray")
+                .tooltip("RustWatch Desktop")
+                .menu(&menu)
+                .show_menu_on_left_click(true)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "pause_notifications" => {
+                        let core = app.state::<Arc<SharedCore>>();
+                        let paused = {
+                            let mut inner = core.lock_inner();
+                            inner.config.notifications_paused = !inner.config.notifications_paused;
+                            inner.config.notifications_paused
+                        };
+                        core.inner().persist_config();
+                        if let Some(item) = app.try_state::<CheckMenuItem<tauri::Wry>>() {
+                            let _ = item.set_checked(paused);
+                        }
+                        core.emit_state(app);
+                    }
+                    "toggle_overlay" => {
+                        let core = app.state::<Arc<SharedCore>>();
+                        let (visible, locked) = {
+                            let mut inner = core.lock_inner();
+                            inner.config.overlay_visible = !inner.config.overlay_visible;
+                            (inner.config.overlay_visible, inner.config.overlay_locked)
+                        };
+                        core.inner().persist_config();
+                        sync_overlay_window(app, visible, locked);
+                        core.emit_state(app);
+                    }
+                    "open_web" => {
+                        let _ = app.opener().open_url(base_url(), None::<&str>);
+                    }
+                    "quit" => {
+                        let core = app.state::<Arc<SharedCore>>();
+                        core.save_config_sync();
+                        core.stop_stream();
+                        core.siren.silence();
+                        app.exit(0);
+                    }
+                    _ => {}
+                });
+            if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png")) {
+                tray_builder = tray_builder.icon(icon);
+            } else if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let tray = tray_builder.build(app)?;
+            app.manage(tray);
+
+            let monitors = discover_monitors(app.handle());
+            let (saved_pos, config_snapshot) = {
+                let mut inner = startup_core.lock_inner();
+                inner.monitors = monitors.clone();
+                let pos = if let (Some(x), Some(y)) = (inner.config.overlay_x, inner.config.overlay_y) {
+                    Some((x, y))
+                } else if let Some(ref mid) = inner.config.overlay_monitor_id {
+                    monitors.iter().find(|m| &m.id == mid).map(|m| (m.x + 24, m.y + 24))
+                } else {
+                    None
+                };
+                (pos, inner.config.clone())
+            };
+            apply_overlay_size_from_config(app.handle(), &config_snapshot);
+            if let Some((x, y)) = saved_pos {
+                apply_overlay_position(app.handle(), x, y);
+            }
+
+            let handle = app.handle().clone();
+            let boot_core = Arc::clone(&startup_core);
+            tauri::async_runtime::spawn(async move {
+                if boot_core.snapshot().signed_in {
+                    let _ = fetch_wipes_internal(&handle, &boot_core).await;
+                    boot_core.restart_stream(&handle);
+                    let snap = boot_core.snapshot();
+                    sync_overlay_window(
+                        &handle,
+                        snap.selected_wipe_id.is_some() && snap.overlay_visible,
+                        snap.overlay_locked,
+                    );
+                }
+            });
+
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running RustWatch Desktop");
+}

@@ -1,0 +1,43 @@
+[package]
+name = "rustwatch-desktop"
+version = "0.1.0"
+description = "Source-available cross-platform RustWatch Desktop companion"
+license-file = "../LICENSE"
+publish = false
+edition = "2021"
+
+[lib]
+name = "rustwatch_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "net", "io-util", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots", "http2"] }
+futures-util = "0.3"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.8"
+rodio = { version = "0.20", default-features = false }
+url = "2"
+hostname = "0.4"
+dirs = "6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+notify-rust = "4"
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }

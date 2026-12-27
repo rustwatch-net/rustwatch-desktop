@@ -1,0 +1,382 @@
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum MemberStatus {
+    Online,
+    OnOtherServer,
+    Offline,
+    Private,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionStatus {
+    SignedOut,
+    Connecting,
+    Connected,
+    Reconnecting,
+    Degraded,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RaidAlarmSound {
+    Klaxon,
+    HeavyHorn,
+    SirenSweep,
+    RadarPing,
+    SecurityPulse,
+    #[default]
+    #[serde(other)]
+    TacticalBeep,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedEventType {
+    Join,
+    Leave,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopWipe {
+    pub id: String,
+    pub name: Option<String>,
+    pub guild_id: String,
+    pub guild_name: Option<String>,
+    pub server_ip: Option<String>,
+    pub server_port: Option<u16>,
+    pub activated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackerMember {
+    pub id: String,
+    pub name: String,
+    pub status: MemberStatus,
+    pub status_since: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopTracker {
+    pub id: String,
+    pub name: String,
+    pub clan_tag: Option<String>,
+    pub group_id: Option<String>,
+    pub is_active: bool,
+    pub online_count: Option<u32>,
+    pub total_count: u32,
+    pub members: Vec<TrackerMember>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackerAlertPrefs {
+    pub notify_online: bool,
+    pub notify_offline: bool,
+    #[serde(default = "default_true")]
+    pub notify_name_change: bool,
+    pub show_in_overlay: bool,
+}
+
+impl Default for TrackerAlertPrefs {
+    fn default() -> Self {
+        // Default: Online, Offline, Renames, and Overlay all ON.
+        Self {
+            notify_online: true,
+            notify_offline: true,
+            notify_name_change: true,
+            show_in_overlay: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RaidAlarmPayload {
+    pub incident_id: String,
+    pub alarm_id: String,
+    pub alarm_name: String,
+    pub started_at: String,
+    pub last_triggered_at: String,
+    pub trigger_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveAlarmBanner {
+    pub incident_id: String,
+    pub alarm_id: String,
+    pub alarm_name: String,
+    pub last_triggered_at: String,
+    pub trigger_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopServerPop {
+    pub players: Option<u32>,
+    pub max_players: Option<u32>,
+    #[serde(default)]
+    pub hidden_players: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopFeedEvent {
+    pub id: String,
+    pub event_type: FeedEventType,
+    pub player_name: String,
+    pub created_at: String,
+    pub tracker_names: Vec<String>,
+    #[serde(default)]
+    pub bm_hidden: bool,
+    #[serde(default)]
+    pub bm_premium: bool,
+}
+
+fn default_feed_slots() -> u8 {
+    5
+}
+
+fn default_overlay_opacity() -> f32 {
+    0.88
+}
+
+fn default_overlay_text_opacity() -> f32 {
+    1.0
+}
+
+fn default_overlay_scale() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorInfo {
+    pub id: String,
+    pub label: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub is_primary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedConfig {
+    pub selected_wipe_id: Option<String>,
+    /// Keyed by `wipeId -> trackerId -> TrackerAlertPrefs`.
+    pub tracker_prefs_by_wipe: HashMap<String, HashMap<String, TrackerAlertPrefs>>,
+    /// Local raid alarm settings (never synced across devices).
+    pub raid_alarm_enabled: bool,
+    pub raid_siren_volume: f32,
+    #[serde(default)]
+    pub raid_alarm_sound: RaidAlarmSound,
+    pub overlay_visible: bool,
+    pub overlay_locked: bool,
+    #[serde(default = "default_overlay_opacity")]
+    pub overlay_opacity: f32,
+    #[serde(default = "default_overlay_text_opacity")]
+    pub overlay_text_opacity: f32,
+    #[serde(default = "default_overlay_scale")]
+    pub overlay_scale: f32,
+    #[serde(default = "default_true")]
+    pub overlay_show_tracked: bool,
+    #[serde(default = "default_true")]
+    pub overlay_show_server_pop: bool,
+    #[serde(default = "default_true")]
+    pub overlay_show_bm_premium: bool,
+    #[serde(default = "default_true")]
+    pub overlay_feed_enabled: bool,
+    #[serde(default = "default_feed_slots")]
+    pub overlay_feed_slots: u8,
+    #[serde(default)]
+    pub overlay_monitor_id: Option<String>,
+    #[serde(default)]
+    pub overlay_x: Option<i32>,
+    #[serde(default)]
+    pub overlay_y: Option<i32>,
+    #[serde(default)]
+    pub overlay_width: Option<u32>,
+    #[serde(default)]
+    pub overlay_height: Option<u32>,
+    /// Bounded local incident dedup ledger: `"<wipeId>:<incidentId>" -> maxSeenTriggerCount`.
+    pub seen_incidents: HashMap<String, u32>,
+    /// Quickly mute tracker online/offline/rename notifications on this device.
+    #[serde(default)]
+    pub notifications_paused: bool,
+    /// Set right before a silent auto-update relaunch so the settings window stays hidden.
+    #[serde(default)]
+    pub start_hidden_once: bool,
+}
+
+impl Default for PersistedConfig {
+    fn default() -> Self {
+        Self {
+            selected_wipe_id: None,
+            tracker_prefs_by_wipe: HashMap::new(),
+            raid_alarm_enabled: true,
+            raid_siren_volume: 0.8,
+            raid_alarm_sound: RaidAlarmSound::default(),
+            overlay_visible: true,
+            overlay_locked: true,
+            overlay_opacity: 0.88,
+            overlay_text_opacity: 1.0,
+            overlay_scale: 1.0,
+            overlay_show_tracked: true,
+            overlay_show_server_pop: true,
+            overlay_show_bm_premium: true,
+            overlay_feed_enabled: true,
+            overlay_feed_slots: 5,
+            overlay_monitor_id: None,
+            overlay_x: None,
+            overlay_y: None,
+            overlay_width: None,
+            overlay_height: None,
+            seen_incidents: HashMap::new(),
+            notifications_paused: false,
+            start_hidden_once: false,
+        }
+    }
+}
+
+impl PersistedConfig {
+    fn config_path() -> Option<PathBuf> {
+        dirs::config_dir().map(|dir| dir.join("rustwatch-desktop").join("config.json"))
+    }
+
+    pub fn load() -> Self {
+        let Some(path) = Self::config_path() else {
+            return Self::default();
+        };
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let Some(path) = Self::config_path() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let Ok(json) = serde_json::to_string_pretty(self) else {
+            return;
+        };
+        let tmp_path = path.with_extension("json.tmp");
+        if fs::write(&tmp_path, &json).is_ok() {
+            if fs::rename(&tmp_path, &path).is_err() {
+                // Fallback for platforms where renaming over an existing file fails.
+                let _ = fs::write(&path, &json);
+                let _ = fs::remove_file(&tmp_path);
+            }
+        } else {
+            let _ = fs::write(&path, &json);
+        }
+    }
+
+    /// Returns `true` when `trigger_count` advances past the previously seen count.
+    /// Caller is responsible for persisting the config outside the mutex lock.
+    pub fn record_incident(&mut self, wipe_id: &str, incident_id: &str, trigger_count: u32) -> bool {
+        let key = format!("{wipe_id}:{incident_id}");
+        let prev = self.seen_incidents.get(&key).copied().unwrap_or(0);
+        if trigger_count <= prev {
+            return false;
+        }
+        if self.seen_incidents.len() >= 200 {
+            let prefix = format!("{wipe_id}:");
+            self.seen_incidents.retain(|k, _| k.starts_with(&prefix));
+            if self.seen_incidents.len() >= 200 {
+                if let Some(evict_key) = self.seen_incidents.keys().find(|k| *k != &key).cloned() {
+                    self.seen_incidents.remove(&evict_key);
+                }
+            }
+        }
+        self.seen_incidents.insert(key, trigger_count);
+        true
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopAppState {
+    pub signed_in: bool,
+    pub connection_status: ConnectionStatus,
+    pub status_message: Option<String>,
+    pub wipes: Vec<DesktopWipe>,
+    pub selected_wipe_id: Option<String>,
+    pub presence_known: bool,
+    pub trackers_available: bool,
+    pub alarms_available: bool,
+    pub trackers: Vec<DesktopTracker>,
+    pub tracker_prefs: HashMap<String, TrackerAlertPrefs>,
+    pub raid_alarm_enabled: bool,
+    pub raid_siren_volume: f32,
+    pub raid_alarm_sound: RaidAlarmSound,
+    pub overlay_visible: bool,
+    pub overlay_locked: bool,
+    pub overlay_opacity: f32,
+    pub overlay_text_opacity: f32,
+    pub overlay_scale: f32,
+    pub overlay_show_tracked: bool,
+    pub overlay_show_server_pop: bool,
+    pub overlay_show_bm_premium: bool,
+    pub overlay_feed_enabled: bool,
+    pub overlay_feed_slots: u8,
+    pub overlay_monitor_id: Option<String>,
+    pub monitors: Vec<MonitorInfo>,
+    pub notifications_paused: bool,
+    pub unique_online_count: Option<usize>,
+    pub server_players: Option<u32>,
+    pub server_max_players: Option<u32>,
+    pub server_hidden_players: Option<u32>,
+    pub recent_feed: Vec<DesktopFeedEvent>,
+    pub active_raid_banner: Option<ActiveAlarmBanner>,
+    pub siren_playing: bool,
+}
+
+/// Deduplicated unique online count across active, overlay-visible trackers.
+pub fn compute_unique_online_count(
+    presence_known: bool,
+    trackers: &[DesktopTracker],
+    prefs: &HashMap<String, TrackerAlertPrefs>,
+) -> Option<usize> {
+    if !presence_known {
+        return None;
+    }
+    let mut online_ids: HashSet<&str> = HashSet::new();
+    for tracker in trackers {
+        if !tracker.is_active {
+            continue;
+        }
+        let show = prefs
+            .get(&tracker.id)
+            .map(|p| p.show_in_overlay)
+            .unwrap_or(true);
+        if !show {
+            continue;
+        }
+        for member in &tracker.members {
+            if member.status == MemberStatus::Online {
+                online_ids.insert(member.id.as_str());
+            }
+        }
+    }
+    Some(online_ids.len())
+}
