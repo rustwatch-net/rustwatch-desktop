@@ -343,6 +343,7 @@ impl PersistedConfig {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopAppState {
     pub signed_in: bool,
+    pub pending_auth_url: Option<String>,
     pub connection_status: ConnectionStatus,
     pub status_message: Option<String>,
     pub wipes: Vec<DesktopWipe>,

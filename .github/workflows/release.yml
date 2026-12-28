@@ -13,6 +13,8 @@ jobs:
   verify-tag:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.draft.outputs.release_id }}
     steps:
       - uses: actions/checkout@v4
       - name: Verify version matches Git tag
@@ -41,6 +43,29 @@ jobs:
             }
             console.log(`All version manifests match ${tag} (${expected}).`);
           '
+
+      - name: Ensure single Draft GitHub Release
+        id: draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          EXISTING_ID=$(gh api "repos/${REPO}/releases" --jq ".[] | select(.draft == true and .tag_name == \"${TAG_NAME}\") | .id" | head -n 1 || true)
+          if [ -n "$EXISTING_ID" ]; then
+            echo "Reusing existing draft release ${EXISTING_ID}"
+            echo "release_id=${EXISTING_ID}" >> "$GITHUB_OUTPUT"
+          else
+            gh release create "$TAG_NAME" \
+              --repo "$REPO" \
+              --draft \
+              --title "RustWatch Desktop ${TAG_NAME}" \
+              --generate-notes
+            CREATED_ID=$(gh api "repos/${REPO}/releases" --jq ".[] | select(.draft == true and .tag_name == \"${TAG_NAME}\") | .id" | head -n 1)
+            echo "Created draft release ${CREATED_ID}"
+            echo "release_id=${CREATED_ID}" >> "$GITHUB_OUTPUT"
+          fi
 
   build:
     needs: [verify-tag]
@@ -112,7 +137,7 @@ jobs:
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build and draft GitHub Release
+      - name: Build and upload to Draft GitHub Release
         if: github.ref_type == 'tag'
         uses: tauri-apps/tauri-action@v1
         env:
@@ -120,11 +145,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "RustWatch Desktop ${{ github.ref_name }}"
-          releaseDraft: true
-          generateReleaseNotes: true
+          releaseId: ${{ needs.verify-tag.outputs.release_id }}
           uploadUpdaterJson: ${{ steps.updater.outputs.enabled == 'true' }}
+          retryAttempts: 2
           args: ${{ matrix.args }} ${{ steps.updater.outputs.extra_args }}
 
       - name: Dry-run build (workflow_dispatch)

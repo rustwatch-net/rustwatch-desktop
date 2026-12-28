@@ -43,8 +43,10 @@ pub struct CoreInner {
     pub active_raid_banner: Option<ActiveAlarmBanner>,
     pub monitors: Vec<MonitorInfo>,
     pub toasts: Vec<DesktopToast>,
+    pub pending_auth_url: Option<String>,
     pub config: PersistedConfig,
     stream_cancel: Option<tokio::sync::watch::Sender<bool>>,
+    sign_in_cancel: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 pub struct SharedCore {
@@ -93,8 +95,10 @@ impl SharedCore {
                 active_raid_banner: None,
                 monitors: Vec::new(),
                 toasts: Vec::new(),
+                pending_auth_url: None,
                 config,
                 stream_cancel: None,
+                sign_in_cancel: None,
             }),
         }
     }
@@ -148,6 +152,7 @@ impl SharedCore {
             compute_unique_online_count(inner.presence_known, &inner.trackers, &tracker_prefs);
         DesktopAppState {
             signed_in: inner.credential.is_some(),
+            pending_auth_url: inner.pending_auth_url.clone(),
             connection_status: inner.connection_status,
             status_message: inner.status_message.clone(),
             wipes: inner.wipes.clone(),
@@ -626,22 +631,160 @@ fn get_state(core: State<'_, Arc<SharedCore>>) -> DesktopAppState {
     core.snapshot()
 }
 
+fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String> {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("Refusing to open non-HTTP URL".to_string());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::path::Path;
+        use std::process::{Command, Stdio};
+
+        let appdir = std::env::var("APPDIR").ok();
+        let sanitize_colon_list = |var_name: &str| -> Option<String> {
+            let val = std::env::var(var_name).ok()?;
+            let cleaned: Vec<&str> = val
+                .split(':')
+                .filter(|seg| {
+                    !seg.is_empty()
+                        && !seg.contains("/.mount_")
+                        && appdir
+                            .as_deref()
+                            .map(|dir| !seg.starts_with(dir))
+                            .unwrap_or(true)
+                })
+                .collect();
+            if cleaned.is_empty() {
+                None
+            } else {
+                Some(cleaned.join(":"))
+            }
+        };
+
+        let clean_path = sanitize_colon_list("PATH");
+        let clean_xdg_data_dirs = sanitize_colon_list("XDG_DATA_DIRS");
+
+        let try_spawn = |bin: &str, args: &[&str]| -> bool {
+            let mut cmd = Command::new(bin);
+            cmd.args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+
+            // Strip AppImage runtime overrides so host xdg-open/browsers do not
+            // load bundled AppImage libraries and crash silently.
+            for var in [
+                "LD_LIBRARY_PATH",
+                "LD_PRELOAD",
+                "APPIMAGE",
+                "APPDIR",
+                "ARGV0",
+                "OWD",
+                "GIO_MODULE_DIR",
+                "GSETTINGS_SCHEMA_DIR",
+                "GTK_PATH",
+                "GTK_EXE_PREFIX",
+                "GTK_DATA_PREFIX",
+                "GTK_IM_MODULE_FILE",
+                "GDK_PIXBUF_MODULE_FILE",
+                "QT_PLUGIN_PATH",
+                "QML2_IMPORT_PATH",
+                "PYTHONPATH",
+                "PYTHONHOME",
+            ] {
+                cmd.env_remove(var);
+            }
+            if let Some(ref p) = clean_path {
+                cmd.env("PATH", p);
+            }
+            if let Some(ref dirs) = clean_xdg_data_dirs {
+                cmd.env("XDG_DATA_DIRS", dirs);
+            } else {
+                cmd.env_remove("XDG_DATA_DIRS");
+            }
+            cmd.spawn().is_ok()
+        };
+
+        if Path::new("/usr/bin/xdg-open").exists() && try_spawn("/usr/bin/xdg-open", &[url]) {
+            return Ok(());
+        }
+        if try_spawn("xdg-open", &[url]) {
+            return Ok(());
+        }
+        if Path::new("/usr/bin/gio").exists() && try_spawn("/usr/bin/gio", &["open", url]) {
+            return Ok(());
+        }
+    }
+
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| format!("Could not open browser: {e}"))
+}
+
+#[tauri::command]
+fn cancel_sign_in(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
+    {
+        let mut inner = core.lock_inner();
+        if let Some(tx) = inner.sign_in_cancel.take() {
+            let _ = tx.send(true);
+        }
+        inner.pending_auth_url = None;
+    }
+    core.emit_state(&app);
+}
+
 #[tauri::command]
 async fn sign_in(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<(), String> {
-    let app_for_open = app.clone();
-    let (credential, access) = run_pkce_sign_in(&core.http, move |url| {
-        app_for_open
-            .opener()
-            .open_url(url, None::<&str>)
-            .map_err(|e| format!("Could not open browser: {e}"))
-    })
-    .await?;
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    {
+        let mut inner = core.lock_inner();
+        if let Some(prev) = inner.sign_in_cancel.replace(cancel_tx) {
+            let _ = prev.send(true);
+        }
+        inner.pending_auth_url = None;
+    }
 
-    // Persist in OS keychain off the async worker pool; if locked/unavailable, still allow
-    // session-only login without falling back to plaintext disk storage.
-    let keyring_note = match save_credential_async(credential.clone()).await {
-        Ok(()) => None,
-        Err(msg) => Some(format!("Session-only sign-in ({msg})")),
+    let app_for_open = app.clone();
+    let core_for_open = Arc::clone(core.inner());
+    let sign_in_res = run_pkce_sign_in(&core.http, cancel_rx, move |url| {
+        {
+            let mut inner = core_for_open.lock_inner();
+            inner.pending_auth_url = Some(url.to_string());
+        }
+        core_for_open.emit_state(&app_for_open);
+        // Best-effort open; if no browser launcher exists, the Copy Sign-In Link
+        // fallback remains available in the UI while the loopback listener waits.
+        let _ = open_external_url(&app_for_open, url);
+        Ok(())
+    })
+    .await;
+
+    {
+        let mut inner = core.lock_inner();
+        inner.pending_auth_url = None;
+        inner.sign_in_cancel = None;
+    }
+
+    let (credential, access) = match sign_in_res {
+        Ok(pair) => pair,
+        Err(err) => {
+            core.emit_state(&app);
+            return Err(err);
+        }
+    };
+
+    // Persist in OS keychain off the async worker pool with a bounded timeout so a
+    // locked/unresponsive Linux secret service falls back to session-only sign-in.
+    let keyring_note = match tokio::time::timeout(
+        Duration::from_secs(5),
+        save_credential_async(credential.clone()),
+    )
+    .await
+    {
+        Ok(Ok(())) => None,
+        Ok(Err(msg)) => Some(format!("Session-only sign-in ({msg})")),
+        Err(_) => Some("Session-only sign-in (OS keyring timed out)".to_string()),
     };
 
     {
@@ -961,9 +1104,7 @@ fn set_overlay_monitor(app: AppHandle, core: State<'_, Arc<SharedCore>>, monitor
 
 #[tauri::command]
 fn open_rustwatch_web(app: AppHandle) -> Result<(), String> {
-    app.opener()
-        .open_url(base_url(), None::<&str>)
-        .map_err(|e| format!("Failed to open browser: {e}"))
+    open_external_url(&app, base_url())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -985,6 +1126,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_state,
             sign_in,
+            cancel_sign_in,
             sign_out,
             refresh_wipes,
             select_wipe,
@@ -1124,7 +1266,7 @@ pub fn run() {
                         core.emit_state(app);
                     }
                     "open_web" => {
-                        let _ = app.opener().open_url(base_url(), None::<&str>);
+                        let _ = open_external_url(app, base_url());
                     }
                     "quit" => {
                         let core = app.state::<Arc<SharedCore>>();

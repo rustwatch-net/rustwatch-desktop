@@ -140,6 +140,7 @@ fn s256_challenge(verifier: &str) -> String {
 /// for an `rwd_` credential + first 10-minute access JWT.
 pub async fn run_pkce_sign_in<F>(
     client: &Client,
+    mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     open_browser: F,
 ) -> Result<(String, AccessToken), String>
 where
@@ -170,9 +171,14 @@ where
 
     open_browser(auth_url.as_str())?;
 
-    let code = tokio::time::timeout(Duration::from_secs(300), wait_for_callback(listener, &state))
-        .await
-        .map_err(|_| "Sign-in timed out waiting for browser approval.".to_string())??;
+    let code = tokio::select! {
+        res = tokio::time::timeout(Duration::from_secs(300), wait_for_callback(listener, &state)) => {
+            res.map_err(|_| "Sign-in timed out waiting for browser approval.".to_string())??
+        }
+        _ = cancel_rx.changed() => {
+            return Err("Sign-in cancelled.".to_string());
+        }
+    };
 
     let res = client
         .post(format!("{}/api/desktop/v1/auth/exchange", base_url()))

@@ -77,6 +77,7 @@ export interface DesktopToast {
 
 export interface DesktopAppState {
     signedIn: boolean;
+    pendingAuthUrl: string | null;
     connectionStatus: 'signed_out' | 'connecting' | 'connected' | 'reconnecting' | 'degraded';
     statusMessage: string | null;
     wipes: DesktopWipe[];

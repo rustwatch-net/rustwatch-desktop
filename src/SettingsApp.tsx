@@ -61,6 +61,7 @@ function ToggleSwitch({
 export function SettingsApp() {
     const [state, setState] = useState<DesktopAppState | null>(null);
     const [busy, setBusy] = useState(false);
+    const [copiedLink, setCopiedLink] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
@@ -153,10 +154,38 @@ export function SettingsApp() {
                             type="button"
                             className="btn btn-primary"
                             disabled={busy}
-                            onClick={() => void runAction(() => invoke('sign_in'))}
+                            onClick={() => {
+                                setCopiedLink(false);
+                                void runAction(() => invoke('sign_in'));
+                            }}
                         >
-                            {busy ? 'Waiting for browser approval...' : 'Sign In with RustWatch'}
+                            {busy ? 'Waiting for Browser Approval...' : 'Sign In with RustWatch'}
                         </button>
+                        {state.pendingAuthUrl && (
+                            <div className="row row-wrap">
+                                <button
+                                    type="button"
+                                    className="btn btn-compact"
+                                    onClick={() => {
+                                        if (state.pendingAuthUrl) {
+                                            void navigator.clipboard.writeText(state.pendingAuthUrl).then(() => {
+                                                setCopiedLink(true);
+                                                window.setTimeout(() => setCopiedLink(false), 2500);
+                                            });
+                                        }
+                                    }}
+                                >
+                                    {copiedLink ? 'Sign-In Link Copied' : 'Copy Sign-In Link'}
+                                </button>
+                                <button
+                                    type="button"
+                                    className="btn btn-ghost btn-compact"
+                                    onClick={() => void invoke('cancel_sign_in')}
+                                >
+                                    Cancel
+                                </button>
+                            </div>
+                        )}
                     </div>
                 </section>
             ) : (
