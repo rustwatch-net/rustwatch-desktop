@@ -9,46 +9,43 @@ stages:
 
 variables:
   DEBIAN_FRONTEND: noninteractive
+  NODE_VERSION: "22.14.0"
   CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
-  RUSTUP_HOME: "$CI_PROJECT_DIR/.rustup"
   XWIN_CACHE_DIR: "$CI_PROJECT_DIR/.cache/xwin"
   NPM_CONFIG_CACHE: "$CI_PROJECT_DIR/.npm"
   # Docker runners typically lack FUSE; extract linuxdeploy instead of mounting.
   APPIMAGE_EXTRACT_AND_RUN: "1"
 
 .tauri_base:
-  image: ubuntu:22.04
+  image: rust:1-bookworm
   stage: build
   before_script:
-    - apt-get update
-    - apt-get install -y --no-install-recommends ca-certificates curl gnupg build-essential pkg-config libssl-dev file
     - |
-      if ! command -v node >/dev/null 2>&1; then
-        curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
-        apt-get install -y --no-install-recommends nodejs
+      NODE_DIR="$CI_PROJECT_DIR/.cache/node-v${NODE_VERSION}-linux-x64"
+      if [ ! -x "$NODE_DIR/bin/node" ]; then
+        mkdir -p "$CI_PROJECT_DIR/.cache"
+        curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+          | tar -xJ -C "$CI_PROJECT_DIR/.cache"
       fi
-    - export PATH="$CARGO_HOME/bin:$PATH"
-    - |
-      if ! command -v cargo >/dev/null 2>&1; then
-        curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-      fi
+      export PATH="$NODE_DIR/bin:$CARGO_HOME/bin:$PATH"
     - node --version && npm --version && rustc --version && cargo --version
     - npm ci
 
 build-linux:
   extends: .tauri_base
   cache:
-    key: "tauri-linux-v1"
+    key: "tauri-linux-bookworm-v1"
     paths:
+      - .cache/node-v22.14.0-linux-x64/
       - .npm/
       - .cargo/bin/
       - .cargo/registry/cache/
       - .cargo/registry/index/
       - .cargo/git/db/
-      - .rustup/
       - src-tauri/target/
   script:
-    - apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libasound2-dev libdbus-1-dev libsecret-1-dev
+    - apt-get update
+    - apt-get install -y --no-install-recommends file libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libasound2-dev libdbus-1-dev libsecret-1-dev
     - npm run tauri build
     - ls -lh src-tauri/target/release/bundle/appimage/ src-tauri/target/release/bundle/deb/ src-tauri/target/release/bundle/rpm/
   artifacts:
@@ -62,18 +59,19 @@ build-linux:
 build-windows:
   extends: .tauri_base
   cache:
-    key: "tauri-windows-xwin-v1"
+    key: "tauri-windows-bookworm-xwin-v1"
     paths:
+      - .cache/node-v22.14.0-linux-x64/
       - .npm/
       - .cargo/bin/
       - .cargo/registry/cache/
       - .cargo/registry/index/
       - .cargo/git/db/
-      - .rustup/
       - .cache/xwin/
       - src-tauri/target/x86_64-pc-windows-msvc/
   script:
-    - apt-get install -y --no-install-recommends nsis lld llvm clang
+    - apt-get update
+    - apt-get install -y --no-install-recommends file nsis lld llvm clang
     - rustup target add x86_64-pc-windows-msvc
     - |
       if ! command -v cargo-xwin >/dev/null 2>&1; then
