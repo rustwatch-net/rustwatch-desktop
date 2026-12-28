@@ -178,3 +178,40 @@ jobs:
         with:
           uploadWorkflowArtifacts: true
           args: ${{ matrix.args }} ${{ steps.updater.outputs.extra_args }}
+
+  publish-release:
+    if: github.ref_type == 'tag'
+    needs: [verify-tag, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rewrite latest.json asset URLs to public browser_download_url and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.verify-tag.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          # Publish the draft first so browser_download_url points to the public tag path
+          gh release edit "$TAG_NAME" --repo "$REPO" --draft=false --latest
+          ASSETS_JSON=$(gh api "repos/${REPO}/releases/${RELEASE_ID}" --jq '.assets')
+          LATEST_JSON=$(gh release download "$TAG_NAME" --repo "$REPO" --pattern "latest.json" --output -)
+          TMP_DIR=$(mktemp -d)
+          node -e '
+            const fs = require("fs");
+            const assets = JSON.parse(process.argv[1]);
+            const latest = JSON.parse(process.argv[2]);
+            const byApiUrl = new Map(assets.map(a => [a.url, a.browser_download_url]));
+            let rewritten = 0;
+            for (const entry of Object.values(latest.platforms || {})) {
+              if (entry && entry.url && byApiUrl.has(entry.url)) {
+                entry.url = byApiUrl.get(entry.url);
+                rewritten++;
+              }
+            }
+            console.log(`Rewrote ${rewritten} platform URLs in latest.json to public download URLs.`);
+            fs.writeFileSync(process.argv[3], JSON.stringify(latest, null, 2) + "\n");
+          ' "$ASSETS_JSON" "$LATEST_JSON" "${TMP_DIR}/latest.json"
+          gh release upload "$TAG_NAME" "${TMP_DIR}/latest.json" --repo "$REPO" --clobber
+          rm -rf "$TMP_DIR"

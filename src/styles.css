@@ -204,6 +204,18 @@ body.toast-body #root {
     line-height: 1.25;
 }
 
+.rw-badge-warn {
+    color: var(--warning);
+    background: color-mix(in srgb, var(--warning) 14%, var(--surface-base));
+    border-color: color-mix(in srgb, var(--warning) 48%, var(--border-color));
+}
+
+.rw-section-title-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+}
+
 /* ── Sections & cards ────────────────────────────────────────── */
 
 .rw-section {
@@ -653,6 +665,23 @@ body.toast-body #root {
     cursor: pointer;
 }
 
+.rw-toggle-disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+}
+
+.rw-position-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.rw-corner-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+}
+
 .rw-toggle-copy {
     display: flex;
     flex-direction: column;
@@ -998,8 +1027,23 @@ body.toast-body #root {
 
 .overlay-hud.overlay-unlocked {
     border-style: dashed;
-    border-color: var(--accent-core);
+    border-color: var(--warning);
     cursor: move;
+}
+
+.overlay-unlock-strip {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: calc(2px * var(--overlay-scale, 1)) calc(8px * var(--overlay-scale, 1));
+    background: color-mix(in srgb, var(--warning) 18%, rgba(8, 8, 8, 0.92));
+    border-bottom: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+    font-family: var(--font-label);
+    font-size: calc(10px * var(--overlay-scale, 1));
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--warning);
 }
 
 .overlay-resize-grip {
@@ -1008,10 +1052,10 @@ body.toast-body #root {
     bottom: calc(3px * var(--overlay-scale, 1));
     width: calc(12px * var(--overlay-scale, 1));
     height: calc(12px * var(--overlay-scale, 1));
-    border-right: 2px solid var(--accent-core);
-    border-bottom: 2px solid var(--accent-core);
+    border-right: 2px solid var(--warning);
+    border-bottom: 2px solid var(--warning);
     border-radius: 0 0 2px 0;
-    opacity: 0.85;
+    opacity: 0.92;
     cursor: nwse-resize;
 }
 

@@ -14,6 +14,7 @@
 
 use gdk::prelude::MonitorExt;
 use gtk::glib::object::ObjectType;
+use gtk::prelude::{GtkWindowExt, WidgetExt};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::OnceLock;
 use tauri::WebviewWindow;
@@ -165,7 +166,6 @@ fn find_gdk_monitor(preferred_monitor_id: Option<&str>) -> Option<gdk::Monitor> 
     let display = gdk::Display::default()?;
     let n = display.n_monitors();
     if let Some(wanted) = preferred_monitor_id {
-        // `MonitorInfo.id` has format `<name>:<x>:<y>` where x/y may be physical or logical.
         let mut parts = wanted.rsplitn(3, ':');
         let wanted_y = parts.next().and_then(|s| s.parse::<i32>().ok());
         let wanted_x = parts.next().and_then(|s| s.parse::<i32>().ok());
@@ -266,6 +266,46 @@ pub fn set_overlay_margins(win: &WebviewWindow, left: i32, top: i32) {
             (api.set_margin)(ptr, EDGE_TOP, top.max(0));
         }
     }
+    gtk_win.queue_draw();
+}
+
+/// Resizes a layer-shell surface using `set_size_request` + `resize(1, 1)`,
+/// which forces GTK3/Wayland to renegotiate exact surface bounds immediately.
+/// Must be called on the GTK main thread.
+pub fn set_layer_size(win: &WebviewWindow, width: i32, height: i32) {
+    let Ok(gtk_win) = win.gtk_window() else {
+        return;
+    };
+    let w = width.max(100);
+    let h = height.max(24);
+    gtk_win.set_size_request(w, h);
+    gtk_win.resize(1, 1);
+    gtk_win.queue_draw();
+}
+
+/// Applies or clears pointer click-through on a Wayland GTK3 layer surface,
+/// explicitly committing a fresh input region on both the widget and GDK window.
+/// Must be called on the GTK main thread.
+pub fn set_click_through(win: &WebviewWindow, locked: bool) {
+    let Ok(gtk_win) = win.gtk_window() else {
+        return;
+    };
+    if locked {
+        let empty = gtk::cairo::Region::create();
+        gtk_win.input_shape_combine_region(Some(&empty));
+        if let Some(gdk_win) = gtk_win.window() {
+            gdk_win.input_shape_combine_region(&empty, 0, 0);
+        }
+    } else {
+        gtk_win.input_shape_combine_region(None);
+        if let Some(gdk_win) = gtk_win.window() {
+            let full = gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(
+                0, 0, 16384, 16384,
+            ));
+            gdk_win.input_shape_combine_region(&full, 0, 0);
+        }
+    }
+    gtk_win.queue_draw();
 }
 
 /// Binds a layer-shell window to the selected GDK monitor.

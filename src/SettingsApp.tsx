@@ -46,14 +46,18 @@ function ToggleSwitch({
     onChange,
     label,
     hint,
+    disabled,
+    title,
 }: {
     checked: boolean;
     onChange: (next: boolean) => void;
     label: string;
     hint?: string;
+    disabled?: boolean;
+    title?: string;
 }) {
     return (
-        <label className="rw-toggle-row">
+        <label className={disabled ? 'rw-toggle-row rw-toggle-disabled' : 'rw-toggle-row'} title={title}>
             <span className="rw-toggle-copy">
                 <span className="rw-toggle-label">{label}</span>
                 {hint && <span className="muted">{hint}</span>}
@@ -62,6 +66,7 @@ function ToggleSwitch({
                 <input
                     type="checkbox"
                     checked={checked}
+                    disabled={disabled}
                     onChange={(e) => onChange(e.target.checked)}
                 />
                 <span className="rw-switch-track" aria-hidden="true">
@@ -632,7 +637,12 @@ export function SettingsApp() {
 
                     <section className="rw-section">
                         <div className="rw-section-header">
-                            <h2 className="rw-section-title">Overlay</h2>
+                            <div className="rw-section-title-group">
+                                <h2 className="rw-section-title">Overlay</h2>
+                                {state.overlayVisible && !state.overlayLocked && (
+                                    <span className="rw-badge rw-badge-warn">Unlocked</span>
+                                )}
+                            </div>
                             <button
                                 type="button"
                                 className="btn btn-compact"
@@ -642,6 +652,138 @@ export function SettingsApp() {
                             </button>
                         </div>
                         <div className="card">
+                            <ToggleSwitch
+                                checked={state.overlayVisible}
+                                label="Show Overlay"
+                                hint="Floating HUD pinned above borderless and Wayland games."
+                                onChange={(checked) =>
+                                    void invoke('set_overlay_visible', { visible: checked })
+                                }
+                            />
+                            <ToggleSwitch
+                                checked={state.overlayLocked}
+                                disabled={!state.overlayVisible}
+                                title={
+                                    state.overlayVisible
+                                        ? undefined
+                                        : 'Show the overlay first to lock or unlock it'
+                                }
+                                label="Click-Through Lock"
+                                hint={
+                                    state.overlayLocked
+                                        ? 'Locked — mouse clicks pass through to your game.'
+                                        : 'Unlocked — drag the overlay or use the position controls below.'
+                                }
+                                onChange={(checked) =>
+                                    void invoke('set_overlay_locked', { locked: checked })
+                                }
+                            />
+                            {state.overlayVisible && !state.overlayLocked && (
+                                <>
+                                    <div className="rw-divider" />
+                                    <div className="rw-position-section">
+                                        <span className="rw-sublabel">Position & Width</span>
+                                        <div className="rw-corner-grid">
+                                            <button
+                                                type="button"
+                                                className="btn btn-compact"
+                                                onClick={() =>
+                                                    void invoke('set_overlay_position_pct', { xPct: 0, yPct: 0 })
+                                                }
+                                            >
+                                                Top Left
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="btn btn-compact"
+                                                onClick={() =>
+                                                    void invoke('set_overlay_position_pct', { xPct: 1, yPct: 0 })
+                                                }
+                                            >
+                                                Top Right
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="btn btn-compact"
+                                                onClick={() =>
+                                                    void invoke('set_overlay_position_pct', { xPct: 0, yPct: 1 })
+                                                }
+                                            >
+                                                Bottom Left
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="btn btn-compact"
+                                                onClick={() =>
+                                                    void invoke('set_overlay_position_pct', { xPct: 1, yPct: 1 })
+                                                }
+                                            >
+                                                Bottom Right
+                                            </button>
+                                        </div>
+                                        <label className="rw-slider-row">
+                                            <span className="rw-slider-label">Horizontal</span>
+                                            <input
+                                                type="range"
+                                                className="rw-range"
+                                                min={0}
+                                                max={1}
+                                                step={0.01}
+                                                value={state.overlayPosXPct ?? 0}
+                                                onChange={(e) =>
+                                                    void invoke('set_overlay_position_pct', {
+                                                        xPct: Number(e.target.value),
+                                                        yPct: state.overlayPosYPct ?? 0,
+                                                    })
+                                                }
+                                            />
+                                            <span className="rw-slider-val tabular">
+                                                {`${Math.round((state.overlayPosXPct ?? 0) * 100)}%`}
+                                            </span>
+                                        </label>
+                                        <label className="rw-slider-row">
+                                            <span className="rw-slider-label">Vertical</span>
+                                            <input
+                                                type="range"
+                                                className="rw-range"
+                                                min={0}
+                                                max={1}
+                                                step={0.01}
+                                                value={state.overlayPosYPct ?? 0}
+                                                onChange={(e) =>
+                                                    void invoke('set_overlay_position_pct', {
+                                                        xPct: state.overlayPosXPct ?? 0,
+                                                        yPct: Number(e.target.value),
+                                                    })
+                                                }
+                                            />
+                                            <span className="rw-slider-val tabular">
+                                                {`${Math.round((state.overlayPosYPct ?? 0) * 100)}%`}
+                                            </span>
+                                        </label>
+                                        <label className="rw-slider-row">
+                                            <span className="rw-slider-label">Width</span>
+                                            <input
+                                                type="range"
+                                                className="rw-range"
+                                                min={200}
+                                                max={640}
+                                                step={10}
+                                                value={state.overlayWidthPx ?? 320}
+                                                onChange={(e) =>
+                                                    void invoke('set_overlay_width', {
+                                                        width: Number(e.target.value),
+                                                    })
+                                                }
+                                            />
+                                            <span className="rw-slider-val tabular">
+                                                {`${state.overlayWidthPx ?? 320}px`}
+                                            </span>
+                                        </label>
+                                    </div>
+                                </>
+                            )}
+                            <div className="rw-divider" />
                             {state.monitors.length > 0 && (
                                 <select
                                     className="select"
@@ -660,28 +802,6 @@ export function SettingsApp() {
                                     ))}
                                 </select>
                             )}
-                            <div className="row row-wrap">
-                                <button
-                                    type="button"
-                                    className="btn"
-                                    onClick={() => void invoke('set_overlay_visible', { visible: !state.overlayVisible })}
-                                >
-                                    {state.overlayVisible ? 'Hide Overlay' : 'Show Overlay'}
-                                </button>
-                                <button
-                                    type="button"
-                                    className={
-                                        state.overlayVisible && !state.overlayLocked
-                                            ? 'btn btn-primary'
-                                            : 'btn'
-                                    }
-                                    disabled={!state.overlayVisible}
-                                    title={state.overlayVisible ? undefined : 'Show the overlay first to move or resize it'}
-                                    onClick={() => void invoke('set_overlay_locked', { locked: !state.overlayLocked })}
-                                >
-                                    {state.overlayLocked ? 'Unlock (Move / Resize)' : 'Lock Click-Through'}
-                                </button>
-                            </div>
                             <label className="rw-slider-row">
                                 <span className="rw-slider-label">Scale</span>
                                 <input
@@ -851,9 +971,6 @@ export function SettingsApp() {
                                     <span className="rw-slider-val tabular">{state.overlayFeedSlots}</span>
                                 </label>
                             )}
-                            <span className="muted">
-                                Unlock to drag or resize edges, then lock to restore click-through.
-                            </span>
                         </div>
                     </section>
 

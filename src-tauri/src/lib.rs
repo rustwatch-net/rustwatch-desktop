@@ -178,6 +178,12 @@ impl SharedCore {
             overlay_visible: inner.config.overlay_visible,
             overlay_locked: inner.config.overlay_locked,
             overlay_layer_shell: inner.overlay_layer_shell,
+            overlay_pos_x_pct: compute_overlay_pos_pct(&inner.config, &inner.monitors, inner.overlay_layer_shell).0,
+            overlay_pos_y_pct: compute_overlay_pos_pct(&inner.config, &inner.monitors, inner.overlay_layer_shell).1,
+            overlay_width_px: inner
+                .config
+                .overlay_width
+                .unwrap_or_else(|| compute_default_overlay_logical_size(&inner.config).0.round() as u32),
             overlay_opacity: inner.config.overlay_opacity,
             overlay_text_opacity: inner.config.overlay_text_opacity,
             overlay_scale: inner.config.overlay_scale,
@@ -570,15 +576,25 @@ fn position_toast_window(
     if toast_layer_shell {
         let app_clone = app.clone();
         let mon_id = preferred_monitor_id.map(|s| s.to_string());
+        let w = logical_w.round() as i32;
+        let h = logical_h.round() as i32;
         let _ = app.run_on_main_thread(move || {
             if let Some(toast_win) = app_clone.get_webview_window("toasts") {
                 wayland_layer::set_window_monitor(&toast_win, mon_id.as_deref());
+                wayland_layer::set_layer_size(&toast_win, w, h);
             }
         });
         return;
     }
     #[cfg(not(target_os = "linux"))]
     let _ = toast_layer_shell;
+
+    // On GTK3/Linux X11 (and some WMs), `set_size` is ignored while `resizable == false`.
+    let _ = win.set_resizable(true);
+    let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+        logical_w, logical_h,
+    )));
+    let _ = win.set_resizable(false);
 
     let monitors = app.available_monitors().unwrap_or_default();
     let preferred_idx = preferred_monitor_id.and_then(|wanted| {
@@ -621,6 +637,84 @@ fn position_toast_window(
     }
 }
 
+fn compute_default_overlay_logical_size(config: &PersistedConfig) -> (f64, f64) {
+    let scale = config.overlay_scale.clamp(0.5, 2.0) as f64;
+    let has_header = config.overlay_show_tracked
+        || config.overlay_show_server_pop
+        || config.overlay_show_bm_premium;
+    let has_any = has_header || config.overlay_feed_enabled;
+
+    let base_width: f64 = if config.overlay_feed_enabled {
+        320.0
+    } else if !has_any {
+        210.0
+    } else {
+        let mut w: f64 = 38.0;
+        if config.overlay_show_tracked {
+            w += 145.0;
+        }
+        if config.overlay_show_server_pop {
+            w += 72.0;
+        }
+        if config.overlay_show_bm_premium {
+            w += 68.0;
+        }
+        w.max(120.0)
+    };
+
+    let slots = config.overlay_feed_slots.clamp(1, 10) as f64;
+    let base_height: f64 = if !has_any {
+        38.0
+    } else {
+        let header_h: f64 = if has_header { 40.0 } else { 0.0 };
+        let feed_h: f64 = if config.overlay_feed_enabled {
+            (if has_header { 10.0 } else { 12.0 }) + (slots * 25.0)
+        } else {
+            0.0
+        };
+        (header_h + feed_h).max(38.0)
+    };
+
+    let width = (base_width * scale).round().max(100.0);
+    let height = (base_height * scale).round().max(24.0);
+    (width, height)
+}
+
+fn active_monitor_bounds(monitors: &[MonitorInfo], selected_id: Option<&str>) -> (i32, i32, i32, i32) {
+    let chosen = selected_id
+        .and_then(|id| monitors.iter().find(|m| m.id == id))
+        .or_else(|| monitors.iter().find(|m| m.is_primary))
+        .or_else(|| monitors.first());
+    match chosen {
+        Some(m) => (m.x, m.y, m.width as i32, m.height as i32),
+        None => (0, 0, 1920, 1080),
+    }
+}
+
+fn compute_overlay_pos_pct(
+    config: &PersistedConfig,
+    monitors: &[MonitorInfo],
+    layer_shell: bool,
+) -> (f32, f32) {
+    let (mx, my, mw, mh) = active_monitor_bounds(monitors, config.overlay_monitor_id.as_deref());
+    let (def_w, def_h) = compute_default_overlay_logical_size(config);
+    let ow = config.overlay_width.map(|w| w as i32).unwrap_or(def_w.round() as i32);
+    let oh = config.overlay_height.map(|h| h as i32).unwrap_or(def_h.round() as i32);
+    let span_x = (mw - ow - 24).max(1) as f32;
+    let span_y = (mh - oh - 24).max(1) as f32;
+    let rel_x = if layer_shell {
+        (config.overlay_x.unwrap_or(24) - 12) as f32
+    } else {
+        (config.overlay_x.unwrap_or(mx + 24) - mx - 12) as f32
+    };
+    let rel_y = if layer_shell {
+        (config.overlay_y.unwrap_or(24) - 12) as f32
+    } else {
+        (config.overlay_y.unwrap_or(my + 24) - my - 12) as f32
+    };
+    ((rel_x / span_x).clamp(0.0, 1.0), (rel_y / span_y).clamp(0.0, 1.0))
+}
+
 fn apply_overlay_size_from_config(
     app: &AppHandle,
     config: &PersistedConfig,
@@ -629,6 +723,27 @@ fn apply_overlay_size_from_config(
     let Some(overlay) = app.get_webview_window("overlay") else {
         return;
     };
+    let (def_w, def_h) = compute_default_overlay_logical_size(config);
+
+    #[cfg(target_os = "linux")]
+    if layer_shell {
+        let w = config
+            .overlay_width
+            .map(|v| v.max(100) as i32)
+            .unwrap_or(def_w.round() as i32);
+        let h = config
+            .overlay_height
+            .map(|v| v.max(24) as i32)
+            .unwrap_or(def_h.round() as i32);
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(ov) = app_clone.get_webview_window("overlay") {
+                wayland_layer::set_layer_size(&ov, w, h);
+            }
+        });
+        return;
+    }
+
     let was_locked = config.overlay_locked;
     if was_locked {
         // GTK3/Linux can ignore programmatic resizes while `resizable == false`.
@@ -648,46 +763,7 @@ fn apply_overlay_size_from_config(
             )));
         }
     } else {
-        let scale = config.overlay_scale.clamp(0.5, 2.0) as f64;
-        let has_header = config.overlay_show_tracked
-            || config.overlay_show_server_pop
-            || config.overlay_show_bm_premium;
-        let has_any = has_header || config.overlay_feed_enabled;
-
-        let base_width: f64 = if config.overlay_feed_enabled {
-            320.0
-        } else if !has_any {
-            210.0
-        } else {
-            let mut w: f64 = 38.0;
-            if config.overlay_show_tracked {
-                w += 145.0;
-            }
-            if config.overlay_show_server_pop {
-                w += 72.0;
-            }
-            if config.overlay_show_bm_premium {
-                w += 68.0;
-            }
-            w.max(120.0)
-        };
-
-        let slots = config.overlay_feed_slots.clamp(1, 10) as f64;
-        let base_height: f64 = if !has_any {
-            38.0
-        } else {
-            let header_h: f64 = if has_header { 40.0 } else { 0.0 };
-            let feed_h: f64 = if config.overlay_feed_enabled {
-                (if has_header { 10.0 } else { 12.0 }) + (slots * 25.0)
-            } else {
-                0.0
-            };
-            (header_h + feed_h).max(38.0)
-        };
-
-        let width = (base_width * scale).round().max(100.0);
-        let height = (base_height * scale).round().max(24.0);
-        let _ = overlay.set_size(tauri::Size::Logical(tauri::LogicalSize::new(width, height)));
+        let _ = overlay.set_size(tauri::Size::Logical(tauri::LogicalSize::new(def_w, def_h)));
     }
 
     if was_locked {
@@ -695,13 +771,38 @@ fn apply_overlay_size_from_config(
     }
 }
 
-fn sync_overlay_window(app: &AppHandle, visible: bool, locked: bool) {
+fn sync_overlay_window(app: &AppHandle, visible: bool, locked: bool, layer_shell: bool) {
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.set_resizable(!locked);
         if visible {
             let _ = overlay.set_always_on_top(true);
             let _ = overlay.set_visible_on_all_workspaces(true);
             let _ = overlay.show();
+            #[cfg(target_os = "linux")]
+            if layer_shell {
+                let app_now = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Some(ov) = app_now.get_webview_window("overlay") {
+                        wayland_layer::set_click_through(&ov, locked);
+                    }
+                });
+                let app_later = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    let app_cb = app_later.clone();
+                    let _ = app_later.run_on_main_thread(move || {
+                        if let Some(ov) = app_cb.get_webview_window("overlay") {
+                            if ov.is_visible().unwrap_or(false) {
+                                wayland_layer::set_click_through(&ov, locked);
+                            }
+                        }
+                    });
+                });
+                return;
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = layer_shell;
+
             // On Linux GTK3/tao, `set_ignore_cursor_events(true)` panics if called
             // before the GdkWindow is realized; defer briefly until after `show()`.
             let overlay_clone = overlay.clone();
@@ -714,6 +815,15 @@ fn sync_overlay_window(app: &AppHandle, visible: bool, locked: bool) {
                 }
             });
         } else {
+            #[cfg(target_os = "linux")]
+            if layer_shell {
+                let app_now = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Some(ov) = app_now.get_webview_window("overlay") {
+                        wayland_layer::set_click_through(&ov, false);
+                    }
+                });
+            }
             let _ = overlay.set_ignore_cursor_events(false);
             let _ = overlay.hide();
         }
@@ -917,7 +1027,8 @@ async fn sign_out(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<()
         sign_out_remote(&core.http, &c).await;
     }
     core.clear_all_toasts(&app);
-    sync_overlay_window(&app, false, true);
+    let layer_shell = core.lock_inner().overlay_layer_shell;
+    sync_overlay_window(&app, false, true, layer_shell);
     core.emit_state(&app);
     Ok(())
 }
@@ -943,6 +1054,7 @@ fn select_wipe(app: AppHandle, core: State<'_, Arc<SharedCore>>, wipe_id: Option
         &app,
         snap.signed_in && snap.selected_wipe_id.is_some() && snap.overlay_visible,
         snap.overlay_locked,
+        snap.overlay_layer_shell,
     );
     shared.emit_state(&app);
 }
@@ -1085,25 +1197,25 @@ fn set_notifications_paused(app: AppHandle, core: State<'_, Arc<SharedCore>>, pa
 
 #[tauri::command]
 fn set_overlay_visible(app: AppHandle, core: State<'_, Arc<SharedCore>>, visible: bool) {
-    let locked = {
+    let (locked, layer_shell) = {
         let mut inner = core.lock_inner();
         inner.config.overlay_visible = visible;
-        inner.config.overlay_locked
+        (inner.config.overlay_locked, inner.overlay_layer_shell)
     };
     core.inner().persist_config();
-    sync_overlay_window(&app, visible, locked);
+    sync_overlay_window(&app, visible, locked, layer_shell);
     core.emit_state(&app);
 }
 
 #[tauri::command]
 fn set_overlay_locked(app: AppHandle, core: State<'_, Arc<SharedCore>>, locked: bool) {
-    let visible = {
+    let (visible, layer_shell) = {
         let mut inner = core.lock_inner();
         inner.config.overlay_locked = locked;
-        inner.config.overlay_visible
+        (inner.config.overlay_visible, inner.overlay_layer_shell)
     };
     core.inner().persist_config();
-    sync_overlay_window(&app, visible, locked);
+    sync_overlay_window(&app, visible, locked, layer_shell);
     core.emit_state(&app);
 }
 
@@ -1311,8 +1423,20 @@ fn resize_overlay_by(app: AppHandle, core: State<'_, Arc<SharedCore>>, dw: i32, 
             })
             .unwrap_or((320, 180)),
     };
-    let next_w = (base_w + dw).clamp(120, 1200) as u32;
+    let next_w = (base_w + dw).clamp(200, 720) as u32;
     let next_h = (base_h + dh).clamp(32, 900) as u32;
+    #[cfg(target_os = "linux")]
+    {
+        let app_clone = app.clone();
+        let w = next_w as i32;
+        let h = next_h as i32;
+        let _ = app.run_on_main_thread(move || {
+            if let Some(ov) = app_clone.get_webview_window("overlay") {
+                wayland_layer::set_layer_size(&ov, w, h);
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
     let _ = overlay.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
         next_w as f64,
         next_h as f64,
@@ -1323,6 +1447,92 @@ fn resize_overlay_by(app: AppHandle, core: State<'_, Arc<SharedCore>>, dw: i32, 
         inner.config.overlay_height = Some(next_h);
     }
     core.inner().schedule_geometry_save();
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn set_overlay_position_pct(
+    app: AppHandle,
+    core: State<'_, Arc<SharedCore>>,
+    x_pct: f32,
+    y_pct: f32,
+) {
+    let x_pct = x_pct.clamp(0.0, 1.0);
+    let y_pct = y_pct.clamp(0.0, 1.0);
+    let (layer_shell, preferred_monitor_id, monitors, config_snapshot) = {
+        let inner = core.lock_inner();
+        (
+            inner.overlay_layer_shell,
+            inner.config.overlay_monitor_id.clone(),
+            inner.monitors.clone(),
+            inner.config.clone(),
+        )
+    };
+    let (def_w, def_h) = compute_default_overlay_logical_size(&config_snapshot);
+    let ow = config_snapshot
+        .overlay_width
+        .map(|w| w as i32)
+        .unwrap_or(def_w.round() as i32);
+    let oh = config_snapshot
+        .overlay_height
+        .map(|h| h as i32)
+        .unwrap_or(def_h.round() as i32);
+
+    #[cfg(target_os = "linux")]
+    if layer_shell {
+        let core_clone = Arc::clone(core.inner());
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let Some(overlay) = app_clone.get_webview_window("overlay") else {
+                return;
+            };
+            let (mw, mh) = wayland_layer::monitor_logical_size(preferred_monitor_id.as_deref())
+                .unwrap_or_else(|| {
+                    let (_, _, w, h) = active_monitor_bounds(&monitors, preferred_monitor_id.as_deref());
+                    (w, h)
+                });
+            let next_x = 12 + (((mw - ow - 24).max(0) as f32) * x_pct).round() as i32;
+            let next_y = 12 + (((mh - oh - 24).max(0) as f32) * y_pct).round() as i32;
+            wayland_layer::set_overlay_margins(&overlay, next_x, next_y);
+            {
+                let mut inner = core_clone.lock_inner();
+                inner.config.overlay_x = Some(next_x);
+                inner.config.overlay_y = Some(next_y);
+            }
+            core_clone.schedule_geometry_save();
+            core_clone.emit_state(&app_clone);
+        });
+        return;
+    }
+
+    let (mx, my, mw, mh) = active_monitor_bounds(&monitors, preferred_monitor_id.as_deref());
+    let next_x = mx + 12 + (((mw - ow - 24).max(0) as f32) * x_pct).round() as i32;
+    let next_y = my + 12 + (((mh - oh - 24).max(0) as f32) * y_pct).round() as i32;
+    {
+        let mut inner = core.lock_inner();
+        inner.config.overlay_x = Some(next_x);
+        inner.config.overlay_y = Some(next_y);
+    }
+    apply_overlay_position(&app, layer_shell, next_x, next_y);
+    core.inner().schedule_geometry_save();
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn set_overlay_width(app: AppHandle, core: State<'_, Arc<SharedCore>>, width: u32) {
+    let clamped = width.clamp(200, 640);
+    let (config_snapshot, layer_shell) = {
+        let mut inner = core.lock_inner();
+        let (_, def_h) = compute_default_overlay_logical_size(&inner.config);
+        inner.config.overlay_width = Some(clamped);
+        if inner.config.overlay_height.is_none() {
+            inner.config.overlay_height = Some(def_h.round() as u32);
+        }
+        (inner.config.clone(), inner.overlay_layer_shell)
+    };
+    apply_overlay_size_from_config(&app, &config_snapshot, layer_shell);
+    core.inner().persist_config();
+    core.emit_state(&app);
 }
 
 #[tauri::command]
@@ -1389,6 +1599,8 @@ pub fn run() {
             set_overlay_monitor,
             move_overlay_by,
             resize_overlay_by,
+            set_overlay_position_pct,
+            set_overlay_width,
             open_rustwatch_web,
             check_for_updates,
             restart_to_update,
@@ -1523,13 +1735,17 @@ pub fn run() {
                     }
                     "toggle_overlay" => {
                         let core = app.state::<Arc<SharedCore>>();
-                        let (visible, locked) = {
+                        let (visible, locked, layer_shell) = {
                             let mut inner = core.lock_inner();
                             inner.config.overlay_visible = !inner.config.overlay_visible;
-                            (inner.config.overlay_visible, inner.config.overlay_locked)
+                            (
+                                inner.config.overlay_visible,
+                                inner.config.overlay_locked,
+                                inner.overlay_layer_shell,
+                            )
                         };
                         core.inner().persist_config();
-                        sync_overlay_window(app, visible, locked);
+                        sync_overlay_window(app, visible, locked, layer_shell);
                         core.emit_state(app);
                     }
                     "open_web" => {
@@ -1641,6 +1857,7 @@ pub fn run() {
                         &handle,
                         snap.selected_wipe_id.is_some() && snap.overlay_visible,
                         snap.overlay_locked,
+                        snap.overlay_layer_shell,
                     );
                 }
             });

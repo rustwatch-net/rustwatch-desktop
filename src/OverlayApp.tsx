@@ -164,6 +164,11 @@ export function OverlayApp() {
                 }
             }}
         >
+            {!state.overlayLocked && (
+                <div className="overlay-unlock-strip">
+                    <span>Unlocked · Drag to Move</span>
+                </div>
+            )}
             {!showAny && (
                 <div className="overlay-header">
                     <span className="overlay-header-left">

@@ -46,6 +46,7 @@ build-linux:
   script:
     - apt-get update
     - apt-get install -y --no-install-recommends file libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libasound2-dev libdbus-1-dev libsecret-1-dev libgtk-layer-shell0
+    - rm -rf src-tauri/target/release/bundle/
     - |
       LAYER_SO="/usr/lib/x86_64-linux-gnu/libgtk-layer-shell.so.0"
       if [ -f "$LAYER_SO" ]; then
@@ -97,6 +98,7 @@ build-windows:
       if ! command -v cargo-xwin >/dev/null 2>&1; then
         cargo install --locked cargo-xwin
       fi
+    - rm -rf src-tauri/target/x86_64-pc-windows-msvc/release/bundle/
     - npm run tauri build -- --bundles nsis --runner cargo-xwin --target x86_64-pc-windows-msvc
     - ls -lh src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/
   artifacts:
