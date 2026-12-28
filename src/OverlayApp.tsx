@@ -47,9 +47,9 @@ export function OverlayApp() {
         : state.connectionStatus === 'reconnecting'
             ? 'Reconnecting...'
             : state.presenceKnown && state.uniqueOnlineCount !== null
-                ? `${state.uniqueOnlineCount} tracked online`
-                : 'Presence n/a';
-    const headerLabel = !alarm && state.notificationsPaused ? `${trackedText} (paused)` : trackedText;
+                ? `${state.uniqueOnlineCount} Tracked Online`
+                : 'Presence N/A';
+    const headerLabel = !alarm && state.notificationsPaused ? `${trackedText} (Paused)` : trackedText;
 
     const capacityText = state.serverPlayers !== null && state.serverMaxPlayers !== null
         ? `${state.serverPlayers}/${state.serverMaxPlayers}`
@@ -106,7 +106,7 @@ export function OverlayApp() {
                 <div className="overlay-header">
                     <span className="overlay-header-left">
                         <span className={`dot dot-${state.connectionStatus}`} />
-                        <span className="overlay-empty-label">No overlay data selected</span>
+                        <span className="overlay-empty-label">No Overlay Data Selected</span>
                     </span>
                 </div>
             )}

@@ -20,7 +20,7 @@ const RAID_ALARM_SOUNDS: ReadonlyArray<{ id: string; label: string }> = [
 ];
 
 const STATUS_LABELS: Record<DesktopAppState['connectionStatus'], string> = {
-    signed_out: 'Signed out',
+    signed_out: 'Signed Out',
     connecting: 'Connecting',
     connected: 'Live',
     reconnecting: 'Reconnecting',
@@ -143,7 +143,7 @@ export function SettingsApp() {
                     </div>
                     <div className="card">
                         <div className="rw-signin-copy">
-                            <strong>Sign in with RustWatch</strong>
+                            <strong>Sign In with RustWatch</strong>
                             <span className="muted">
                                 Opens rustwatch.net in your browser to approve a scoped read-only
                                 desktop session. Credentials stay in your OS keychain.
@@ -155,7 +155,7 @@ export function SettingsApp() {
                             disabled={busy}
                             onClick={() => void runAction(() => invoke('sign_in'))}
                         >
-                            {busy ? 'Waiting for browser approval...' : 'Sign in with RustWatch'}
+                            {busy ? 'Waiting for browser approval...' : 'Sign In with RustWatch'}
                         </button>
                     </div>
                 </section>
@@ -338,7 +338,7 @@ export function SettingsApp() {
                         <div className="card">
                             <ToggleSwitch
                                 checked={useCustomToasts}
-                                label="RustWatch HUD notifications"
+                                label="RustWatch HUD Notifications"
                                 hint="Themed bottom-right popups (turn off to use native OS notifications)."
                                 onChange={(checked) =>
                                     void invoke('set_notification_style', {
@@ -349,7 +349,7 @@ export function SettingsApp() {
                             <div className="rw-divider" />
                             <ToggleSwitch
                                 checked={state.raidAlarmEnabled}
-                                label="Sound raid siren when Rust is closed"
+                                label="Sound Raid Siren When Rust Is Closed"
                                 hint="Plays directly through your audio device independently of Do Not Disturb."
                                 onChange={(checked) =>
                                     void invoke('set_raid_alarm_config', {
@@ -387,7 +387,7 @@ export function SettingsApp() {
                                 </button>
                             </div>
                             <label className="rw-slider-row">
-                                <span className="rw-slider-label">Siren volume</span>
+                                <span className="rw-slider-label">Siren Volume</span>
                                 <input
                                     type="range"
                                     className="rw-range"
@@ -421,7 +421,7 @@ export function SettingsApp() {
                                         className="btn btn-danger"
                                         onClick={() => void invoke('silence_raid_alarm')}
                                     >
-                                        Silence on this device
+                                        Silence on This Device
                                     </button>
                                 )}
                             </div>
@@ -554,7 +554,7 @@ export function SettingsApp() {
                             </label>
                             <div className="rw-divider" />
                             <div className="overlay-data-section">
-                                <span className="rw-sublabel">Overlay data</span>
+                                <span className="rw-sublabel">Overlay Data</span>
                                 <div className="overlay-data-grid">
                                     <label className="check-item">
                                         <input
@@ -571,7 +571,7 @@ export function SettingsApp() {
                                                 })
                                             }
                                         />
-                                        <span>Tracked online</span>
+                                        <span>Tracked Online</span>
                                     </label>
                                     <label className="check-item">
                                         <input
@@ -588,7 +588,7 @@ export function SettingsApp() {
                                                 })
                                             }
                                         />
-                                        <span>Server population</span>
+                                        <span>Server Population</span>
                                     </label>
                                     <label className="check-item">
                                         <input
@@ -622,13 +622,13 @@ export function SettingsApp() {
                                                 })
                                             }
                                         />
-                                        <span>Live player feed</span>
+                                        <span>Live Player Feed</span>
                                     </label>
                                 </div>
                             </div>
                             {state.overlayFeedEnabled && (
                                 <label className="rw-slider-row">
-                                    <span className="rw-slider-label">Feed slots</span>
+                                    <span className="rw-slider-label">Feed Slots</span>
                                     <input
                                         type="range"
                                         className="rw-range"
@@ -661,7 +661,7 @@ export function SettingsApp() {
                             className="btn"
                             onClick={() => void invoke('open_rustwatch_web')}
                         >
-                            Open rustwatch.net
+                            Open RustWatch
                         </button>
                         <button
                             type="button"

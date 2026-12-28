@@ -264,6 +264,12 @@ fn cached_icon_path() -> Option<&'static str> {
 /// `org.freedesktop.Notifications` via `notify-rust` with the bundled app icon,
 /// desktop entry hint, and `Urgency::Critical` for raid alarms.
 pub fn send_native_notification(app: &AppHandle, title: &str, body: &str, critical: bool) {
+    let summary = if critical && !title.to_ascii_uppercase().starts_with("RAID ALARM") {
+        format!("RAID ALARM: {title}")
+    } else {
+        title.to_string()
+    };
+
     #[cfg(target_os = "linux")]
     {
         let _ = app;
@@ -275,7 +281,7 @@ pub fn send_native_notification(app: &AppHandle, title: &str, body: &str, critic
         let mut notif = notify_rust::Notification::new();
         notif
             .appname("RustWatch Desktop")
-            .summary(title)
+            .summary(&summary)
             .body(body)
             .urgency(urgency)
             .hint(notify_rust::Hint::DesktopEntry(
@@ -292,11 +298,10 @@ pub fn send_native_notification(app: &AppHandle, title: &str, body: &str, critic
 
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = critical;
         let _ = app
             .notification()
             .builder()
-            .title(title)
+            .title(&summary)
             .body(body)
             .show();
     }

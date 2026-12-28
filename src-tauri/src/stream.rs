@@ -492,7 +492,7 @@ fn fire_raid_alarm(
     core.notify(
         app,
         ToastKind::RaidAlarm,
-        &format!("RAID ALARM: {}", alarm.alarm_name),
+        &alarm.alarm_name,
         &format!("Smart alarm triggered ({}x).", alarm.trigger_count),
         None,
         true,
@@ -530,7 +530,7 @@ fn collect_credible_transitions(
             out.push((
                 ToastKind::Rename,
                 format!("{} -> {}", old_name, member.name),
-                format!("{} renamed in {}", old_name, tracker.name),
+                "Player name changed".to_string(),
                 Some(tracker.name.clone()),
             ));
         }
@@ -543,7 +543,7 @@ fn collect_credible_transitions(
             {
                 out.push((
                     ToastKind::Online,
-                    format!("{} came online", member.name),
+                    format!("{} Came Online", member.name),
                     format!("{}/{} online", online_str, tracker.total_count),
                     Some(tracker.name.clone()),
                 ));
@@ -553,7 +553,7 @@ fn collect_credible_transitions(
             {
                 out.push((
                     ToastKind::Offline,
-                    format!("{} went offline", member.name),
+                    format!("{} Went Offline", member.name),
                     format!("{}/{} online", online_str, tracker.total_count),
                     Some(tracker.name.clone()),
                 ));

@@ -77,7 +77,7 @@ export function ToastApp() {
                                     className="btn btn-danger btn-compact"
                                     onClick={() => void invoke('silence_raid_alarm')}
                                 >
-                                    Silence on this device
+                                    Silence on This Device
                                 </button>
                             </div>
                         )}

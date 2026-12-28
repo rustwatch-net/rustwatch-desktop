@@ -774,7 +774,7 @@ fn test_raid_alarm(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
     core.inner().notify(
         &app,
         ToastKind::RaidAlarm,
-        "TEST RAID ALARM",
+        "Test Raid Alarm",
         "Testing RustWatch Desktop raid alarm siren and critical alert.",
         None,
         true,
@@ -788,7 +788,7 @@ fn test_notification(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
     core.inner().notify(
         &app,
         ToastKind::Online,
-        "Player came online",
+        "Player Came Online",
         "3/6 online",
         Some("Sample Tracker".to_string()),
         false,
