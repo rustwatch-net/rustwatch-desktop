@@ -55,17 +55,21 @@ jobs:
           EXISTING_ID=$(gh api "repos/${REPO}/releases" --jq ".[] | select(.draft == true and .tag_name == \"${TAG_NAME}\") | .id" | head -n 1 || true)
           if [ -n "$EXISTING_ID" ]; then
             echo "Reusing existing draft release ${EXISTING_ID}"
-            echo "release_id=${EXISTING_ID}" >> "$GITHUB_OUTPUT"
+            RELEASE_ID="$EXISTING_ID"
           else
-            gh release create "$TAG_NAME" \
-              --repo "$REPO" \
-              --draft \
-              --title "RustWatch Desktop ${TAG_NAME}" \
-              --generate-notes
-            CREATED_ID=$(gh api "repos/${REPO}/releases" --jq ".[] | select(.draft == true and .tag_name == \"${TAG_NAME}\") | .id" | head -n 1)
-            echo "Created draft release ${CREATED_ID}"
-            echo "release_id=${CREATED_ID}" >> "$GITHUB_OUTPUT"
+            RELEASE_ID=$(gh api -X POST "repos/${REPO}/releases" \
+              -f tag_name="$TAG_NAME" \
+              -f name="RustWatch Desktop ${TAG_NAME}" \
+              -F draft=true \
+              -F generate_release_notes=true \
+              --jq '.id')
+            echo "Created draft release ${RELEASE_ID}"
           fi
+          if [ -z "$RELEASE_ID" ]; then
+            echo "Failed to resolve draft release ID" >&2
+            exit 1
+          fi
+          echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
 
   build:
     needs: [verify-tag]

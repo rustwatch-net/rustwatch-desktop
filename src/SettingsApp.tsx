@@ -98,8 +98,15 @@ export function SettingsApp() {
             <header className="rw-masthead">
                 <div className="rw-brand">
                     <span className="rw-brand-bar" aria-hidden="true" />
-                    <h1 className="rw-wordmark">RustWatch</h1>
-                    <span className="rw-badge">Desktop</span>
+                    <div className="rw-brand-stack">
+                        <div className="rw-brand-row">
+                            <h1 className="rw-wordmark">RustWatch</h1>
+                            <span className="rw-badge">Desktop</span>
+                        </div>
+                        <span className="rw-build-meta" title={`Version ${__APP_VERSION__}, built ${__BUILD_DATE__}`}>
+                            {`v${__APP_VERSION__} · ${__BUILD_DATE__}`}
+                        </span>
+                    </div>
                 </div>
                 <span className={`rw-status-pill rw-status-${state.connectionStatus}`}>
                     <span className={`dot dot-${state.connectionStatus}`} />

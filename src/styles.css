@@ -117,12 +117,33 @@ body.toast-body #root {
     gap: 8px;
 }
 
+.rw-brand-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.rw-brand-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
 .rw-brand-bar {
     width: 3px;
-    height: 1.25rem;
+    height: 1.9rem;
     border-radius: 2px;
     background: var(--accent-core);
     flex-shrink: 0;
+}
+
+.rw-build-meta {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    color: var(--text-muted);
+    line-height: 1.1;
+    letter-spacing: 0.01em;
 }
 
 .rw-wordmark {

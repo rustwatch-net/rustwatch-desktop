@@ -1,3 +1,8 @@
+declare global {
+    const __APP_VERSION__: string;
+    const __BUILD_DATE__: string;
+}
+
 export type MemberStatus = 'online' | 'on-other-server' | 'offline' | 'private' | 'unknown';
 
 export interface DesktopWipe {
