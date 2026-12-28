@@ -50,8 +50,5 @@ Release builds automatically enable silent background updates (checks `latest.js
 ## Mirror & Bug Reports
 This GitHub repository is a read-only mirror of `main` used for public source inspection and prebuilt releases. Bug reports and feedback are welcome in [GitHub Issues](https://github.com/rustwatch-net/rustwatch-desktop/issues); pull requests are not accepted on this mirror.
 
-## Code Signing
-See [CODE_SIGNING_POLICY.md](./CODE_SIGNING_POLICY.md). Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (pending enrollment for official Windows release builds).
-
 ## License
 Copyright (c) 2026 RustWatch. Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0-only)](./LICENSE).
