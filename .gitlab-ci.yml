@@ -71,7 +71,7 @@ build-windows:
       - src-tauri/target/x86_64-pc-windows-msvc/
   script:
     - apt-get update
-    - apt-get install -y --no-install-recommends file nsis lld llvm clang
+    - apt-get install -y --no-install-recommends file nsis lld llvm clang libayatana-appindicator3-dev
     - rustup target add x86_64-pc-windows-msvc
     - |
       if ! command -v cargo-xwin >/dev/null 2>&1; then
