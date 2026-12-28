@@ -186,6 +186,71 @@ fn find_gdk_monitor(preferred_monitor_id: Option<&str>) -> Option<gdk::Monitor> 
     display.primary_monitor().or_else(|| display.monitor(0))
 }
 
+/// Disables WebKitGTK 2.42+'s `UseDamagingInformationForCompositing` feature
+/// on transparent webviews so every frame repaints cleanly without leaving
+/// semi-transparent previous-frame ghosts on Wayland compositors.
+/// Must be called on the GTK main thread.
+pub fn disable_webkit_partial_damage(win: &WebviewWindow) {
+    let _ = win.with_webview(|webview| {
+        let wv_ptr = webview.inner().as_ptr() as *mut c_void;
+        unsafe {
+            type GetSettingsFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+            type GetAllFeaturesFn = unsafe extern "C" fn() -> *mut c_void;
+            type ListLenFn = unsafe extern "C" fn(*mut c_void) -> usize;
+            type ListGetFn = unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void;
+            type FeatureIdFn = unsafe extern "C" fn(*mut c_void) -> *const c_char;
+            type SetFeatureFn = unsafe extern "C" fn(*mut c_void, *mut c_void, c_int);
+            type ListUnrefFn = unsafe extern "C" fn(*mut c_void);
+
+            macro_rules! sym {
+                ($name:literal, $ty:ty) => {{
+                    let p = libc::dlsym(
+                        libc::RTLD_DEFAULT,
+                        concat!($name, "\0").as_ptr() as *const c_char,
+                    );
+                    if p.is_null() {
+                        return;
+                    }
+                    std::mem::transmute::<*mut c_void, $ty>(p)
+                }};
+            }
+
+            let get_settings = sym!("webkit_web_view_get_settings", GetSettingsFn);
+            let get_all_features = sym!("webkit_settings_get_all_features", GetAllFeaturesFn);
+            let list_len = sym!("webkit_feature_list_get_length", ListLenFn);
+            let list_get = sym!("webkit_feature_list_get", ListGetFn);
+            let feature_id = sym!("webkit_feature_get_identifier", FeatureIdFn);
+            let set_feature = sym!("webkit_settings_set_feature_enabled", SetFeatureFn);
+            let list_unref = sym!("webkit_feature_list_unref", ListUnrefFn);
+
+            let settings = get_settings(wv_ptr);
+            if settings.is_null() {
+                return;
+            }
+            let list = get_all_features();
+            if list.is_null() {
+                return;
+            }
+            let count = list_len(list);
+            for i in 0..count {
+                let feat = list_get(list, i);
+                if feat.is_null() {
+                    continue;
+                }
+                let id_ptr = feature_id(feat);
+                if id_ptr.is_null() {
+                    continue;
+                }
+                if CStr::from_ptr(id_ptr).to_bytes() == b"UseDamagingInformationForCompositing" {
+                    set_feature(settings, feat, 0);
+                    break;
+                }
+            }
+            list_unref(list);
+        }
+    });
+}
+
 /// Clears the GTK3/Wayland RGBA backing surface to full transparency on every
 /// frame before WebKitGTK paints its child DOM, preventing semi-transparent
 /// previous-frame ghosting when elements change or hide.
