@@ -230,6 +230,10 @@ fn default_overlay_scale() -> f32 {
     1.0
 }
 
+fn default_toast_duration_secs() -> u8 {
+    6
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorInfo {
@@ -289,6 +293,9 @@ pub struct PersistedConfig {
     /// Use RustWatch-themed floating HUD toast popups instead of native OS notifications.
     #[serde(default = "default_true")]
     pub use_custom_toasts: bool,
+    /// How long non-critical floating HUD toasts remain visible (seconds, 3..=30).
+    #[serde(default = "default_toast_duration_secs")]
+    pub toast_duration_secs: u8,
     /// Set right before a silent auto-update relaunch so the settings window stays hidden.
     #[serde(default)]
     pub start_hidden_once: bool,
@@ -320,6 +327,7 @@ impl Default for PersistedConfig {
             seen_incidents: HashMap::new(),
             notifications_paused: false,
             use_custom_toasts: true,
+            toast_duration_secs: default_toast_duration_secs(),
             start_hidden_once: false,
         }
     }
@@ -419,6 +427,7 @@ pub struct DesktopAppState {
     pub monitors: Vec<MonitorInfo>,
     pub notifications_paused: bool,
     pub use_custom_toasts: bool,
+    pub toast_duration_secs: u8,
     pub unique_online_count: Option<usize>,
     pub server_players: Option<u32>,
     pub server_max_players: Option<u32>,

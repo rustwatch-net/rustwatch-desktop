@@ -196,6 +196,7 @@ impl SharedCore {
             monitors: inner.monitors.clone(),
             notifications_paused: inner.config.notifications_paused,
             use_custom_toasts: inner.config.use_custom_toasts,
+            toast_duration_secs: inner.config.toast_duration_secs,
             unique_online_count,
             server_players: inner.server_players,
             server_max_players: inner.server_max_players,
@@ -221,11 +222,12 @@ impl SharedCore {
         tracker_name: Option<String>,
         critical: bool,
     ) {
-        let (use_custom, preferred_monitor_id) = {
+        let (use_custom, preferred_monitor_id, toast_duration_secs) = {
             let inner = self.lock_inner();
             (
                 inner.config.use_custom_toasts,
                 inner.config.overlay_monitor_id.clone(),
+                inner.config.toast_duration_secs,
             )
         };
         if !use_custom {
@@ -234,12 +236,13 @@ impl SharedCore {
         }
 
         let id = self.next_toast_id.fetch_add(1, Ordering::AcqRel) + 1;
+        let user_ms = (toast_duration_secs.clamp(3, 30) as u64) * 1000;
         let duration_ms: u64 = if critical {
             0
         } else if kind == ToastKind::Update {
-            15_000
+            user_ms.max(15_000)
         } else {
-            6500
+            user_ms
         };
         let toast = DesktopToast {
             id,
@@ -1162,6 +1165,16 @@ fn set_notification_style(
 }
 
 #[tauri::command]
+fn set_toast_duration(app: AppHandle, core: State<'_, Arc<SharedCore>>, seconds: u8) {
+    {
+        let mut inner = core.lock_inner();
+        inner.config.toast_duration_secs = seconds.clamp(3, 30);
+    }
+    core.inner().persist_config();
+    core.emit_state(&app);
+}
+
+#[tauri::command]
 fn get_toasts(core: State<'_, Arc<SharedCore>>) -> Vec<DesktopToast> {
     core.lock_inner().toasts.clone()
 }
@@ -1591,6 +1604,7 @@ pub fn run() {
             test_raid_alarm,
             test_notification,
             set_notification_style,
+            set_toast_duration,
             get_toasts,
             dismiss_toast,
             silence_raid_alarm,
@@ -1797,11 +1811,17 @@ pub fn run() {
             let (overlay_layer_shell, toast_layer_shell) = {
                 let ov = app
                     .get_webview_window("overlay")
-                    .map(|w| wayland_layer::init_overlay(&w))
+                    .map(|w| {
+                        wayland_layer::attach_transparent_clear(&w);
+                        wayland_layer::init_overlay(&w)
+                    })
                     .unwrap_or(false);
                 let ts = app
                     .get_webview_window("toasts")
-                    .map(|w| wayland_layer::init_toasts(&w))
+                    .map(|w| {
+                        wayland_layer::attach_transparent_clear(&w);
+                        wayland_layer::init_toasts(&w)
+                    })
                     .unwrap_or(false);
                 (ov, ts)
             };

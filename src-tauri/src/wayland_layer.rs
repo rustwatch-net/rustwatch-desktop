@@ -186,6 +186,25 @@ fn find_gdk_monitor(preferred_monitor_id: Option<&str>) -> Option<gdk::Monitor> 
     display.primary_monitor().or_else(|| display.monitor(0))
 }
 
+/// Clears the GTK3/Wayland RGBA backing surface to full transparency on every
+/// frame before WebKitGTK paints its child DOM, preventing semi-transparent
+/// previous-frame ghosting when elements change or hide.
+/// Must be called on the GTK main thread.
+pub fn attach_transparent_clear(win: &WebviewWindow) {
+    let Ok(gtk_win) = win.gtk_window() else {
+        return;
+    };
+    gtk_win.set_app_paintable(true);
+    gtk_win.connect_draw(|_, cr| {
+        let _ = cr.save();
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+        cr.set_operator(gtk::cairo::Operator::Source);
+        let _ = cr.paint();
+        let _ = cr.restore();
+        gtk::glib::Propagation::Proceed
+    });
+}
+
 /// Converts the hidden overlay window into a Wayland `Layer::Overlay` surface.
 /// Must be called on the GTK main thread before the window is first shown.
 pub fn init_overlay(win: &WebviewWindow) -> bool {

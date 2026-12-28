@@ -553,6 +553,30 @@ export function SettingsApp() {
                                     })
                                 }
                             />
+                            {useCustomToasts && (
+                                <label
+                                    className="rw-slider-row"
+                                    title="How long tracker popups stay on screen (raid alarms stay until silenced)"
+                                >
+                                    <span className="rw-slider-label">Display Time</span>
+                                    <input
+                                        type="range"
+                                        className="rw-range"
+                                        min={3}
+                                        max={30}
+                                        step={1}
+                                        value={state.toastDurationSecs ?? 6}
+                                        onChange={(e) =>
+                                            void invoke('set_toast_duration', {
+                                                seconds: Number(e.target.value),
+                                            })
+                                        }
+                                    />
+                                    <span className="rw-slider-val tabular">
+                                        {`${state.toastDurationSecs ?? 6}s`}
+                                    </span>
+                                </label>
+                            )}
                             <div className="rw-divider" />
                             <ToggleSwitch
                                 checked={state.raidAlarmEnabled}

@@ -133,6 +133,7 @@ export interface DesktopAppState {
     monitors: MonitorInfo[];
     notificationsPaused: boolean;
     useCustomToasts: boolean;
+    toastDurationSecs: number;
     uniqueOnlineCount: number | null;
     serverPlayers: number | null;
     serverMaxPlayers: number | null;
