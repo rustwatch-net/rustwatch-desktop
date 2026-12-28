@@ -241,14 +241,48 @@ pub fn disable_webkit_partial_damage(win: &WebviewWindow) {
                 if id_ptr.is_null() {
                     continue;
                 }
-                if CStr::from_ptr(id_ptr).to_bytes() == b"UseDamagingInformationForCompositing" {
+                if matches!(
+                    CStr::from_ptr(id_ptr).to_bytes(),
+                    b"UseDamagingInformationForCompositing"
+                        | b"PropagateDamagingInformation"
+                        | b"UnifyDamagedRegions"
+                ) {
                     set_feature(settings, feat, 0);
-                    break;
                 }
             }
             list_unref(list);
         }
     });
+}
+
+/// Returns `true` when running on WebKitGTK `< 2.52` (such as `2.50.x` bundled
+/// in Debian 12 / Ubuntu 22.04 AppImages), where semi-transparent CSS
+/// backgrounds inside transparent windows smear previous frames in WebKit's
+/// internal backing store. In that case we paint an opaque `#080808` interior
+/// and apply translucency at the GTK/Wayland compositor level via `set_opacity`.
+pub fn needs_window_opacity_workaround() -> bool {
+    unsafe {
+        type VersionFn = unsafe extern "C" fn() -> u32;
+        let maj_sym = libc::dlsym(libc::RTLD_DEFAULT, c"webkit_get_major_version".as_ptr());
+        let min_sym = libc::dlsym(libc::RTLD_DEFAULT, c"webkit_get_minor_version".as_ptr());
+        if maj_sym.is_null() || min_sym.is_null() {
+            return std::env::var_os("APPIMAGE").is_some();
+        }
+        let get_major: VersionFn = std::mem::transmute(maj_sym);
+        let get_minor: VersionFn = std::mem::transmute(min_sym);
+        let major = get_major();
+        let minor = get_minor();
+        major < 2 || (major == 2 && minor < 52)
+    }
+}
+
+/// Sets compositor-level window opacity on a GTK3 window.
+/// Must be called on the GTK main thread.
+pub fn set_window_opacity(win: &WebviewWindow, opacity: f64) {
+    let Ok(gtk_win) = win.gtk_window() else {
+        return;
+    };
+    gtk_win.set_opacity(opacity.clamp(0.2, 1.0));
 }
 
 /// Clears the GTK3/Wayland RGBA backing surface to full transparency on every
@@ -363,8 +397,15 @@ pub fn set_layer_size(win: &WebviewWindow, width: i32, height: i32) {
     };
     let w = width.max(100);
     let h = height.max(24);
+    let was_resizable = gtk_win.is_resizable();
+    if !was_resizable {
+        gtk_win.set_resizable(true);
+    }
     gtk_win.set_size_request(w, h);
     gtk_win.resize(1, 1);
+    if !was_resizable {
+        gtk_win.set_resizable(false);
+    }
     gtk_win.queue_draw();
 }
 

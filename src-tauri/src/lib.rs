@@ -51,6 +51,7 @@ pub struct CoreInner {
     pub update: DesktopUpdateState,
     pub overlay_layer_shell: bool,
     pub toast_layer_shell: bool,
+    pub overlay_opaque_backdrop: bool,
     pub config: PersistedConfig,
     stream_cancel: Option<tokio::sync::watch::Sender<bool>>,
     sign_in_cancel: Option<tokio::sync::watch::Sender<bool>>,
@@ -106,6 +107,7 @@ impl SharedCore {
                 update: DesktopUpdateState::initial(updater::updater_enabled()),
                 overlay_layer_shell: false,
                 toast_layer_shell: false,
+                overlay_opaque_backdrop: false,
                 config,
                 stream_cancel: None,
                 sign_in_cancel: None,
@@ -178,6 +180,7 @@ impl SharedCore {
             overlay_visible: inner.config.overlay_visible,
             overlay_locked: inner.config.overlay_locked,
             overlay_layer_shell: inner.overlay_layer_shell,
+            overlay_opaque_backdrop: inner.overlay_opaque_backdrop,
             overlay_pos_x_pct: compute_overlay_pos_pct(&inner.config, &inner.monitors, inner.overlay_layer_shell).0,
             overlay_pos_y_pct: compute_overlay_pos_pct(&inner.config, &inner.monitors, inner.overlay_layer_shell).1,
             overlay_width_px: inner
@@ -1260,11 +1263,24 @@ fn set_overlay_opacity(
     opacity: f32,
     text_opacity: f32,
 ) {
-    {
+    let (clamped_opacity, opaque_backdrop) = {
         let mut inner = core.lock_inner();
         inner.config.overlay_opacity = opacity.clamp(0.0, 1.0);
         inner.config.overlay_text_opacity = text_opacity.clamp(0.2, 1.0);
+        (inner.config.overlay_opacity, inner.overlay_opaque_backdrop)
+    };
+    #[cfg(target_os = "linux")]
+    if opaque_backdrop {
+        let app_clone = app.clone();
+        let win_alpha = clamped_opacity.clamp(0.25, 1.0) as f64;
+        let _ = app.run_on_main_thread(move || {
+            if let Some(ov) = app_clone.get_webview_window("overlay") {
+                wayland_layer::set_window_opacity(&ov, win_alpha);
+            }
+        });
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (clamped_opacity, opaque_backdrop);
     core.inner().persist_config();
     core.emit_state(&app);
 }
@@ -1460,7 +1476,7 @@ fn resize_overlay_by(app: AppHandle, core: State<'_, Arc<SharedCore>>, dw: i32, 
         return;
     }
 
-    let Some(overlay) = app.get_webview_window("overlay") else {
+    let Some(_overlay) = app.get_webview_window("overlay") else {
         return;
     };
     let next_w = (base_w + dw).clamp(200, 720) as u32;
@@ -1477,7 +1493,7 @@ fn resize_overlay_by(app: AppHandle, core: State<'_, Arc<SharedCore>>, dw: i32, 
         });
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = overlay.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+    let _ = _overlay.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
         next_w as f64,
         live_h as f64,
     )));
@@ -1830,13 +1846,23 @@ pub fn run() {
             // that support `zwlr_layer_shell_v1` (e.g. Pop!_OS COSMIC, KDE, Hyprland)
             // before either floating window is first shown.
             #[cfg(target_os = "linux")]
-            let (overlay_layer_shell, toast_layer_shell) = {
+            let (overlay_layer_shell, toast_layer_shell, overlay_opaque_backdrop) = {
+                let opaque_backdrop = wayland_layer::needs_window_opacity_workaround();
                 let ov = app
                     .get_webview_window("overlay")
                     .map(|w| {
                         wayland_layer::disable_webkit_partial_damage(&w);
                         wayland_layer::attach_transparent_clear(&w);
-                        wayland_layer::init_overlay(&w)
+                        let is_ls = wayland_layer::init_overlay(&w);
+                        if opaque_backdrop {
+                            let alpha = startup_core
+                                .lock_inner()
+                                .config
+                                .overlay_opacity
+                                .clamp(0.25, 1.0) as f64;
+                            wayland_layer::set_window_opacity(&w, alpha);
+                        }
+                        is_ls
                     })
                     .unwrap_or(false);
                 let ts = app
@@ -1847,16 +1873,18 @@ pub fn run() {
                         wayland_layer::init_toasts(&w)
                     })
                     .unwrap_or(false);
-                (ov, ts)
+                (ov, ts, opaque_backdrop)
             };
             #[cfg(not(target_os = "linux"))]
-            let (overlay_layer_shell, toast_layer_shell) = (false, false);
+            let (overlay_layer_shell, toast_layer_shell, overlay_opaque_backdrop) =
+                (false, false, false);
 
             let monitors = discover_monitors(app.handle());
             let (saved_pos, config_snapshot) = {
                 let mut inner = startup_core.lock_inner();
                 inner.overlay_layer_shell = overlay_layer_shell;
                 inner.toast_layer_shell = toast_layer_shell;
+                inner.overlay_opaque_backdrop = overlay_opaque_backdrop;
                 inner.monitors = monitors.clone();
                 let pos = if overlay_layer_shell {
                     Some((
