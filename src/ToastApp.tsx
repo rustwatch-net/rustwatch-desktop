@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { DesktopToast, DesktopToastSnapshot, ToastKind } from './types';
+import type { DesktopToast, DesktopToastSnapshot, ToastCorner, ToastKind } from './types';
 
 const KIND_LABELS: Record<ToastKind, string> = {
     online: 'ONLINE',
@@ -16,17 +16,26 @@ const EMPTY_SNAPSHOT: DesktopToastSnapshot = {
     toasts: [],
     condensed: false,
     scale: 1,
+    corner: 'bottom_right',
 };
 
 function normalizeSnapshot(raw: DesktopToastSnapshot | DesktopToast[] | null): DesktopToastSnapshot {
     if (!raw) return EMPTY_SNAPSHOT;
     if (Array.isArray(raw)) {
-        return { toasts: raw, condensed: false, scale: 1 };
+        return { toasts: raw, condensed: false, scale: 1, corner: 'bottom_right' };
     }
+    const corner: ToastCorner =
+        raw.corner === 'top_left' ||
+        raw.corner === 'top_right' ||
+        raw.corner === 'bottom_left' ||
+        raw.corner === 'bottom_right'
+            ? raw.corner
+            : 'bottom_right';
     return {
         toasts: raw.toasts ?? [],
         condensed: Boolean(raw.condensed),
         scale: Math.max(0.7, Math.min(1.5, raw.scale ?? 1)),
+        corner,
     };
 }
 
@@ -49,19 +58,21 @@ export function ToastApp() {
         return null;
     }
 
+    const isTop = snapshot.corner === 'top_left' || snapshot.corner === 'top_right';
+    const stackClass = [
+        'rw-toast-stack',
+        snapshot.condensed ? 'rw-toast-stack-condensed' : '',
+        isTop ? 'rw-toast-stack-top' : '',
+    ]
+        .filter(Boolean)
+        .join(' ');
+
     const stackStyle = {
         '--toast-scale': String(snapshot.scale),
     } as CSSProperties;
 
     return (
-        <div
-            className={
-                snapshot.condensed ? 'rw-toast-stack rw-toast-stack-condensed' : 'rw-toast-stack'
-            }
-            style={stackStyle}
-            role="region"
-            aria-label="RustWatch notifications"
-        >
+        <div className={stackClass} style={stackStyle} role="region" aria-label="RustWatch notifications">
             {snapshot.toasts.map((toast) => {
                 const timerStyle =
                     toast.durationMs > 0

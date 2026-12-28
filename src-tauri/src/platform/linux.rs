@@ -3,7 +3,7 @@
 //! AppImage-safe `xdg-open` browser launching.
 
 use super::{active_monitor_bounds, position_toast_window_standard, PlatformCaps};
-use crate::state::MonitorInfo;
+use crate::state::{MonitorInfo, ToastCorner};
 use gdk::prelude::MonitorExt;
 use gtk::glib::object::ObjectType;
 use gtk::prelude::{GtkWindowExt, WidgetExt};
@@ -682,12 +682,42 @@ pub async fn set_overlay_position_pct(
     (next_x, next_y)
 }
 
+fn set_layer_corner_anchors(win: &WebviewWindow, corner: ToastCorner) {
+    let Some(api) = LayerShellApi::load() else {
+        return;
+    };
+    let Ok(gtk_win) = win.gtk_window() else {
+        return;
+    };
+    let ptr = gtk_win.as_ptr() as *mut c_void;
+    let (top, bottom, left, right) = match corner {
+        ToastCorner::TopLeft => (1, 0, 1, 0),
+        ToastCorner::TopRight => (1, 0, 0, 1),
+        ToastCorner::BottomLeft => (0, 1, 1, 0),
+        ToastCorner::BottomRight => (0, 1, 0, 1),
+    };
+    unsafe {
+        if (api.is_layer_window)(ptr) != 0 {
+            (api.set_anchor)(ptr, EDGE_TOP, top);
+            (api.set_anchor)(ptr, EDGE_BOTTOM, bottom);
+            (api.set_anchor)(ptr, EDGE_LEFT, left);
+            (api.set_anchor)(ptr, EDGE_RIGHT, right);
+            (api.set_margin)(ptr, EDGE_TOP, if top == 1 { 24 } else { 0 });
+            (api.set_margin)(ptr, EDGE_BOTTOM, if bottom == 1 { 56 } else { 0 });
+            (api.set_margin)(ptr, EDGE_LEFT, if left == 1 { 16 } else { 0 });
+            (api.set_margin)(ptr, EDGE_RIGHT, if right == 1 { 16 } else { 0 });
+        }
+    }
+    gtk_win.queue_resize();
+}
+
 pub fn position_toast_window(
     app: &AppHandle,
     caps: PlatformCaps,
     preferred_monitor_id: Option<&str>,
     logical_w: f64,
     logical_h: f64,
+    corner: ToastCorner,
 ) {
     if caps.toast_layer_shell {
         let app_clone = app.clone();
@@ -697,12 +727,13 @@ pub fn position_toast_window(
         let _ = app.run_on_main_thread(move || {
             if let Some(toast_win) = app_clone.get_webview_window("toasts") {
                 set_layer_monitor(&toast_win, mon_id.as_deref());
+                set_layer_corner_anchors(&toast_win, corner);
                 set_layer_size(&toast_win, w, h);
             }
         });
         return;
     }
-    position_toast_window_standard(app, preferred_monitor_id, logical_w, logical_h);
+    position_toast_window_standard(app, preferred_monitor_id, logical_w, logical_h, corner);
 }
 
 pub fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String> {

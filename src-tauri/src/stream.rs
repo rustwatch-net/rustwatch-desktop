@@ -247,7 +247,7 @@ async fn handle_sse_event(
                 // reconnect snapshots (e.g. after a 10m JWT refresh or transient
                 // disconnect) fire any newly triggered or bumped raid incidents.
                 let mut missed_alarms: Vec<RaidAlarmPayload> = Vec::new();
-                let (raid_enabled, volume, custom_path, incidents_updated) = {
+                let (raid_enabled, volume, repeat, custom_path, incidents_updated) = {
                     let mut inner = core.lock_inner();
                     inner.presence_known = snap.presence_known;
                     inner.trackers_available = snap.trackers_available;
@@ -288,6 +288,7 @@ async fn handle_sse_event(
                     (
                         inner.config.raid_alarm_enabled,
                         inner.config.raid_siren_volume,
+                        inner.config.raid_alarm_repeat,
                         inner.config.raid_alarm_custom_path.clone(),
                         incidents_updated,
                     )
@@ -299,7 +300,7 @@ async fn handle_sse_event(
                 core.emit_state(app);
                 if raid_enabled {
                     for alarm in &missed_alarms {
-                        fire_raid_alarm(app, core, alarm, custom_path.clone(), volume);
+                        fire_raid_alarm(app, core, alarm, custom_path.clone(), volume, repeat);
                     }
                 }
             }
@@ -309,7 +310,8 @@ async fn handle_sse_event(
             if let Ok(ev) = serde_json::from_str::<TrackerUpsertEvent>(data) {
                 let mut notifications: Vec<(ToastKind, String, String, Option<String>)> =
                     Vec::new();
-                {
+                let paused = core.is_notifications_paused_now(app);
+                let (play_chime, chime_path, chime_vol) = {
                     let mut inner = core.lock_inner();
                     let prefs = inner
                         .config
@@ -331,7 +333,7 @@ async fn handle_sse_event(
                         })
                         .unwrap_or_default();
 
-                    if ev.tracker.is_active && !inner.config.notifications_paused {
+                    if ev.tracker.is_active && !paused {
                         collect_credible_transitions(
                             &ev.tracker,
                             &prev_members,
@@ -346,10 +348,19 @@ async fn handle_sse_event(
                     } else {
                         inner.trackers.push(ev.tracker);
                     }
-                }
+                    (
+                        inner.config.tracker_sound_enabled,
+                        inner.config.tracker_sound_custom_path.clone(),
+                        inner.config.tracker_sound_volume,
+                    )
+                };
                 core.emit_state(app);
+                let had_notifications = !notifications.is_empty();
                 for (kind, title, body, tracker_name) in notifications {
                     core.notify(app, kind, &title, &body, tracker_name, false);
+                }
+                if had_notifications && play_chime {
+                    core.siren.play_tracker_ping(chime_path, chime_vol);
                 }
             }
             false
@@ -390,7 +401,7 @@ async fn handle_sse_event(
         }
         "raid_alarm" => {
             if let Ok(ev) = serde_json::from_str::<RaidAlarmEvent>(data) {
-                let (is_new, should_fire, volume, custom_path) = {
+                let (is_new, should_fire, volume, repeat, custom_path) = {
                     let mut inner = core.lock_inner();
                     let is_new = inner.config.record_incident(
                         wipe_id,
@@ -410,6 +421,7 @@ async fn handle_sse_event(
                         is_new,
                         is_new && inner.config.raid_alarm_enabled,
                         inner.config.raid_siren_volume,
+                        inner.config.raid_alarm_repeat,
                         inner.config.raid_alarm_custom_path.clone(),
                     )
                 };
@@ -418,7 +430,7 @@ async fn handle_sse_event(
                 }
                 core.emit_state(app);
                 if should_fire {
-                    fire_raid_alarm(app, core, &ev.alarm, custom_path, volume);
+                    fire_raid_alarm(app, core, &ev.alarm, custom_path, volume, repeat);
                 }
             }
             false
@@ -488,6 +500,7 @@ fn fire_raid_alarm(
     alarm: &RaidAlarmPayload,
     custom_path: Option<String>,
     volume: f32,
+    repeat: bool,
 ) {
     core.notify(
         app,
@@ -497,7 +510,7 @@ fn fire_raid_alarm(
         None,
         true,
     );
-    core.siren.play_raid_siren(custom_path, volume);
+    core.siren.play_raid_siren(custom_path, volume, repeat);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.unminimize();

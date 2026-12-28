@@ -14,7 +14,7 @@ use linux as imp;
 #[cfg(not(target_os = "linux"))]
 use default as imp;
 
-use crate::state::MonitorInfo;
+use crate::state::{MonitorInfo, ToastCorner};
 use tauri::AppHandle;
 
 /// Runtime platform capabilities discovered once during app startup.
@@ -136,15 +136,16 @@ pub async fn set_overlay_position_pct(
     .await
 }
 
-/// Sizes and anchors the floating toast notification window to the bottom-right corner.
+/// Sizes and anchors the floating toast notification window to `corner`.
 pub fn position_toast_window(
     app: &AppHandle,
     caps: PlatformCaps,
     preferred_monitor_id: Option<&str>,
     logical_w: f64,
     logical_h: f64,
+    corner: ToastCorner,
 ) {
-    imp::position_toast_window(app, caps, preferred_monitor_id, logical_w, logical_h);
+    imp::position_toast_window(app, caps, preferred_monitor_id, logical_w, logical_h, corner);
 }
 
 /// Opens an `http://` or `https://` URL in the user's default browser.
@@ -191,13 +192,14 @@ pub fn active_monitor_bounds(
     }
 }
 
-/// Shared bottom-right placement fallback for non-layer-shell toast windows
+/// Shared corner placement fallback for non-layer-shell toast windows
 /// (Windows, macOS, Linux X11, GNOME Wayland).
 pub(crate) fn position_toast_window_standard(
     app: &AppHandle,
     preferred_monitor_id: Option<&str>,
     logical_w: f64,
     logical_h: f64,
+    corner: ToastCorner,
 ) {
     use tauri::Manager;
 
@@ -239,14 +241,22 @@ pub(crate) fn position_toast_window_standard(
         let win_w = (logical_w * scale).round() as i32;
         let win_h = (logical_h * scale).round() as i32;
         let margin_x = (16.0 * scale).round() as i32;
-        let margin_y = (56.0 * scale).round() as i32;
+        let margin_top = (24.0 * scale).round() as i32;
+        let margin_bottom = (56.0 * scale).round() as i32;
         let pos = m.position();
         let size = m.size();
-        let x = pos.x + size.width as i32 - win_w - margin_x;
-        let y = pos.y + size.height as i32 - win_h - margin_y;
-        let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
-            x.max(pos.x),
-            y.max(pos.y),
-        )));
+        let x = match corner {
+            ToastCorner::TopLeft | ToastCorner::BottomLeft => pos.x + margin_x,
+            ToastCorner::TopRight | ToastCorner::BottomRight => {
+                (pos.x + size.width as i32 - win_w - margin_x).max(pos.x)
+            }
+        };
+        let y = match corner {
+            ToastCorner::TopLeft | ToastCorner::TopRight => pos.y + margin_top,
+            ToastCorner::BottomLeft | ToastCorner::BottomRight => {
+                (pos.y + size.height as i32 - win_h - margin_bottom).max(pos.y)
+            }
+        };
+        let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
     }
 }

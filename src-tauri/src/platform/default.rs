@@ -1,7 +1,7 @@
 //! Windows and macOS platform implementations (standard Tauri windowing).
 
 use super::{active_monitor_bounds, position_toast_window_standard, PlatformCaps};
-use crate::state::MonitorInfo;
+use crate::state::{MonitorInfo, ToastCorner};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
@@ -124,8 +124,9 @@ pub fn position_toast_window(
     preferred_monitor_id: Option<&str>,
     logical_w: f64,
     logical_h: f64,
+    corner: ToastCorner,
 ) {
-    position_toast_window_standard(app, preferred_monitor_id, logical_w, logical_h);
+    position_toast_window_standard(app, preferred_monitor_id, logical_w, logical_h, corner);
 }
 
 pub fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String> {

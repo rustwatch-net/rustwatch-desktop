@@ -6,13 +6,15 @@ use std::io::BufReader;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
 #[cfg(not(target_os = "linux"))]
 use tauri_plugin_notification::NotificationExt;
 
 const SAMPLE_RATE: u32 = 44_100;
 const SR_F32: f32 = 44_100.0;
+/// Maximum duration a repeating raid siren can loop before auto-stopping.
+const REPEAT_SAFETY_CAP: Duration = Duration::from_secs(120);
 
 fn push_silence(buf: &mut Vec<f32>, duration_ms: u32) {
     let n = (SAMPLE_RATE as usize * duration_ms as usize) / 1000;
@@ -50,7 +52,6 @@ fn build_air_raid_horn() -> Vec<f32> {
         for i in 0..total {
             let progress = i as f32 / total as f32;
             let env = smooth_env(i, total, 260, 420);
-            // Slight pitch swell at onset, gentle settle at tail.
             let pitch_mod = 1.0 + 0.03 * (std::f32::consts::PI * progress).sin();
             let f_root = 146.83 * pitch_mod; // D3
             let f_fifth = 220.0 * pitch_mod; // A3
@@ -68,6 +69,29 @@ fn build_air_raid_horn() -> Vec<f32> {
         }
     }
     push_silence(&mut out, 200);
+    out
+}
+
+/// Subtle, pleasant two-note tactical chime for tracker alerts (~0.45s).
+/// Warm E5 -> A5 bell with smooth decay and silent edges (zero click/pop).
+fn build_tracker_chime() -> Vec<f32> {
+    let mut out = Vec::with_capacity(SAMPLE_RATE as usize);
+    push_silence(&mut out, 25);
+    let notes: [(f32, u32); 2] = [(659.25, 115), (880.0, 210)];
+    for (idx, (freq, dur_ms)) in notes.iter().enumerate() {
+        let total = (SAMPLE_RATE as usize * (*dur_ms as usize)) / 1000;
+        for i in 0..total {
+            let t = i as f32 / SR_F32;
+            let env = smooth_env(i, total, 10, 85);
+            let decay = (-6.5 * t).exp();
+            let wave = (TAU * freq * t).sin() + 0.20 * (TAU * (freq * 2.0) * t).sin() * (-10.0 * t).exp();
+            out.push((wave * 0.28 * env * decay).clamp(-0.95, 0.95));
+        }
+        if idx == 0 {
+            push_silence(&mut out, 25);
+        }
+    }
+    push_silence(&mut out, 160);
     out
 }
 
@@ -90,12 +114,13 @@ pub fn validate_audio_file(path: &str) -> Result<(), String> {
         .map_err(|_| "Unsupported or unreadable audio format (use WAV, MP3, OGG, or FLAC).".to_string())
 }
 
-/// Local alert controller. Plays directly through the OS audio output so raid
-/// alarms are audible even when Rust is closed and desktop DND is active.
+/// Local alert audio controller. Plays raid sirens directly through the OS audio
+/// output (with optional repeat-until-silenced) and subtle tracker alert chimes.
 #[derive(Clone, Default)]
 pub struct SirenController {
     generation: Arc<AtomicU64>,
     playing: Arc<AtomicBool>,
+    chime_generation: Arc<AtomicU64>,
 }
 
 impl SirenController {
@@ -110,7 +135,8 @@ impl SirenController {
 
     /// Plays the user's custom audio file if present and decodable,
     /// automatically falling back to the built-in Air Raid Horn otherwise.
-    pub fn play_raid_siren(&self, custom_path: Option<String>, volume: f32) {
+    /// When `repeat` is true, loops until silenced (auto-stops after 2 minutes).
+    pub fn play_raid_siren(&self, custom_path: Option<String>, volume: f32, repeat: bool) {
         let my_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let gen_ref = self.generation.clone();
         let playing = self.playing.clone();
@@ -118,6 +144,80 @@ impl SirenController {
 
         std::thread::spawn(move || {
             playing.store(true, Ordering::Release);
+            let started = Instant::now();
+            if let Ok((_stream, handle)) = OutputStream::try_default() {
+                if let Ok(sink) = Sink::try_new(&handle) {
+                    sink.set_volume(clamped_volume);
+                    let mut stopped_early = false;
+
+                    loop {
+                        let loaded_custom = custom_path
+                            .as_deref()
+                            .filter(|p| !p.trim().is_empty())
+                            .and_then(|p| File::open(p).ok())
+                            .and_then(|f| Decoder::new(BufReader::new(f)).ok());
+
+                        if let Some(decoder) = loaded_custom {
+                            sink.append(decoder);
+                            sink.append(trailing_silence_buffer(200));
+                        } else {
+                            let source = SamplesBuffer::new(1, SAMPLE_RATE, build_air_raid_horn());
+                            sink.append(source);
+                        }
+
+                        while !sink.empty() {
+                            if gen_ref.load(Ordering::Acquire) != my_gen {
+                                sink.stop();
+                                stopped_early = true;
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(40));
+                        }
+
+                        if stopped_early || !repeat || started.elapsed() >= REPEAT_SAFETY_CAP {
+                            break;
+                        }
+
+                        // Pause cleanly between repeated cycles while listening for silence.
+                        for _ in 0..50 {
+                            if gen_ref.load(Ordering::Acquire) != my_gen
+                                || started.elapsed() >= REPEAT_SAFETY_CAP
+                            {
+                                stopped_early = gen_ref.load(Ordering::Acquire) != my_gen;
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(40));
+                        }
+                        if stopped_early || started.elapsed() >= REPEAT_SAFETY_CAP {
+                            break;
+                        }
+                    }
+
+                    if !stopped_early {
+                        // Let the OS audio ring buffer finish draining silence before
+                        // tearing down the OutputStream, preventing an end-of-playback pop.
+                        std::thread::sleep(Duration::from_millis(140));
+                    }
+                    sink.stop();
+                }
+            }
+            if gen_ref.load(Ordering::Acquire) == my_gen {
+                playing.store(false, Ordering::Release);
+            }
+        });
+    }
+
+    /// Plays a subtle tracker notification chime (custom audio or built-in soft chime).
+    /// Skips playback if a raid siren is currently sounding so alerts never drown out sirens.
+    pub fn play_tracker_ping(&self, custom_path: Option<String>, volume: f32) {
+        if self.is_playing() {
+            return;
+        }
+        let my_gen = self.chime_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let gen_ref = self.chime_generation.clone();
+        let clamped_volume = volume.clamp(0.05, 1.0);
+
+        std::thread::spawn(move || {
             if let Ok((_stream, handle)) = OutputStream::try_default() {
                 if let Ok(sink) = Sink::try_new(&handle) {
                     sink.set_volume(clamped_volume);
@@ -130,9 +230,9 @@ impl SirenController {
 
                     if let Some(decoder) = loaded_custom {
                         sink.append(decoder);
-                        sink.append(trailing_silence_buffer(200));
+                        sink.append(trailing_silence_buffer(160));
                     } else {
-                        let source = SamplesBuffer::new(1, SAMPLE_RATE, build_air_raid_horn());
+                        let source = SamplesBuffer::new(1, SAMPLE_RATE, build_tracker_chime());
                         sink.append(source);
                     }
 
@@ -143,18 +243,13 @@ impl SirenController {
                             stopped_early = true;
                             break;
                         }
-                        std::thread::sleep(Duration::from_millis(40));
+                        std::thread::sleep(Duration::from_millis(30));
                     }
                     if !stopped_early {
-                        // Let the OS audio ring buffer finish draining silence before
-                        // tearing down the OutputStream, preventing an end-of-playback pop.
-                        std::thread::sleep(Duration::from_millis(140));
+                        std::thread::sleep(Duration::from_millis(120));
                     }
                     sink.stop();
                 }
-            }
-            if gen_ref.load(Ordering::Acquire) == my_gen {
-                playing.store(false, Ordering::Release);
             }
         });
     }
@@ -176,9 +271,6 @@ fn cached_icon_path() -> Option<&'static str> {
 }
 
 /// Send a native OS desktop notification (used when custom HUD toasts are disabled).
-/// On Linux (X11 and Wayland across KDE, GNOME, COSMIC), talks directly to
-/// `org.freedesktop.Notifications` via `notify-rust` with the bundled app icon,
-/// desktop entry hint, and `Urgency::Critical` for raid alarms.
 pub fn send_native_notification(app: &AppHandle, title: &str, body: &str, critical: bool) {
     let summary = if critical && !title.to_ascii_uppercase().starts_with("RAID ALARM") {
         format!("RAID ALARM: {title}")
@@ -231,10 +323,8 @@ mod tests {
     fn air_raid_horn_has_silent_edges_and_no_discontinuities() {
         let samples = build_air_raid_horn();
         assert!(samples.len() > SAMPLE_RATE as usize * 3);
-        // Leading 20ms and trailing 150ms must be exact silence to avoid audio stream clicks/pops.
         assert!(samples[..882].iter().all(|&s| s == 0.0));
         assert!(samples[samples.len() - 6615..].iter().all(|&s| s == 0.0));
-        // No abrupt sample-to-sample jump anywhere in the waveform.
         let max_delta = samples
             .windows(2)
             .map(|w| (w[1] - w[0]).abs())
@@ -242,6 +332,22 @@ mod tests {
         assert!(
             max_delta < 0.05,
             "unexpected waveform discontinuity: max_delta={max_delta}"
+        );
+    }
+
+    #[test]
+    fn tracker_chime_has_silent_edges_and_no_discontinuities() {
+        let samples = build_tracker_chime();
+        assert!(samples.len() > SAMPLE_RATE as usize / 3);
+        assert!(samples[..441].iter().all(|&s| s == 0.0));
+        assert!(samples[samples.len() - 4410..].iter().all(|&s| s == 0.0));
+        let max_delta = samples
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_delta < 0.08,
+            "unexpected chime discontinuity: max_delta={max_delta}"
         );
     }
 

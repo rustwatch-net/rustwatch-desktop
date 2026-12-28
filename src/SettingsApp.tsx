@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { DesktopAppState, DesktopUpdateState, TrackerAlertPrefs } from './types';
+import type { DesktopAppState, DesktopUpdateState, ToastCorner, TrackerAlertPrefs } from './types';
 
 type SettingsTab = 'wipe' | 'alerts' | 'overlay';
 
@@ -9,10 +9,23 @@ function formatMegabytes(bytes: number): string {
     return (bytes / (1024 * 1024)).toFixed(1);
 }
 
-function audioFileLabel(path: string | null): string {
-    if (!path) return 'Air Raid Horn (Default)';
+function audioFileLabel(path: string | null, fallback: string): string {
+    if (!path) return fallback;
     const parts = path.split(/[/\\]/);
     return parts[parts.length - 1] || path;
+}
+
+function formatSnoozeRemaining(untilMs: number | null): string | null {
+    if (!untilMs) return null;
+    const remMs = untilMs - Date.now();
+    if (remMs <= 0) return null;
+    const mins = Math.max(1, Math.ceil(remMs / 60_000));
+    if (mins >= 60) {
+        const hrs = Math.floor(mins / 60);
+        const remMins = mins % 60;
+        return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
+    }
+    return `${mins}m`;
 }
 
 const DEFAULT_UPDATE_STATE: DesktopUpdateState = {
@@ -31,6 +44,13 @@ const DEFAULT_PREFS: TrackerAlertPrefs = {
     notifyNameChange: true,
     showInOverlay: true,
 };
+
+const TOAST_CORNERS: ReadonlyArray<{ id: ToastCorner; label: string }> = [
+    { id: 'top_left', label: 'Top Left' },
+    { id: 'top_right', label: 'Top Right' },
+    { id: 'bottom_left', label: 'Bottom Left' },
+    { id: 'bottom_right', label: 'Bottom Right' },
+];
 
 const STATUS_LABELS: Record<DesktopAppState['connectionStatus'], string> = {
     signed_out: 'Signed Out',
@@ -81,6 +101,7 @@ export function SettingsApp() {
     const [activeTab, setActiveTab] = useState<SettingsTab>('wipe');
     const [busy, setBusy] = useState(false);
     const [copiedLink, setCopiedLink] = useState(false);
+    const [copiedConnect, setCopiedConnect] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
@@ -110,9 +131,19 @@ export function SettingsApp() {
     }
 
     const activeTrackers = state.trackers.filter((t) => t.isActive);
+    const selectedWipe = state.wipes.find((w) => w.id === state.selectedWipeId) ?? null;
+    const hasServerConnect = Boolean(selectedWipe?.serverIp?.trim());
+    const serverConnectCmd = hasServerConnect
+        ? selectedWipe?.serverPort
+            ? `client.connect ${selectedWipe.serverIp}:${selectedWipe.serverPort}`
+            : `client.connect ${selectedWipe?.serverIp}`
+        : null;
+
     const useCustomToasts = state.useCustomToasts ?? true;
     const toastCondensed = state.toastCondensed ?? false;
     const toastScale = state.toastScale ?? 1;
+    const toastCorner: ToastCorner = state.toastCorner ?? 'bottom_right';
+    const snoozeLeft = formatSnoozeRemaining(state.notificationsSnoozeUntilMs ?? null);
     const update = state.update ?? DEFAULT_UPDATE_STATE;
     const updateBusy =
         update.status === 'checking' ||
@@ -128,6 +159,14 @@ export function SettingsApp() {
                         <div className="rw-brand-row">
                             <h1 className="rw-wordmark">RustWatch</h1>
                             <span className="rw-badge">Desktop</span>
+                            {state.streamerMode && (
+                                <span
+                                    className="rw-badge rw-badge-warn"
+                                    title="Streamer Mode is active — overlay hidden and alert names masked"
+                                >
+                                    Privacy
+                                </span>
+                            )}
                         </div>
                         <span className="rw-build-meta" title={`Version ${__APP_VERSION__}, built ${__BUILD_DATE__}`}>
                             {`v${__APP_VERSION__} · ${__BUILD_DATE__}`}
@@ -301,7 +340,11 @@ export function SettingsApp() {
                     <div className="row">
                         <div className="rw-raid-title">
                             <span className="dot dot-danger-pulse" />
-                            <strong>{`RAID ALARM: ${state.activeRaidBanner.alarmName}`}</strong>
+                            <strong>
+                                {state.streamerMode
+                                    ? 'RAID ALARM TRIGGERED'
+                                    : `RAID ALARM: ${state.activeRaidBanner.alarmName}`}
+                            </strong>
                         </div>
                         <button
                             type="button"
@@ -394,10 +437,11 @@ export function SettingsApp() {
                             onClick={() => setActiveTab('alerts')}
                         >
                             <span>Alerts</span>
-                            {state.raidAlarmCustomMissing && (
+                            {(state.raidAlarmCustomMissing ||
+                                (state.trackerSoundEnabled && state.trackerSoundCustomMissing)) && (
                                 <span
                                     className="rw-tab-dot rw-tab-dot-warn"
-                                    title="Custom siren file missing — using default"
+                                    title="Custom audio file missing — using default"
                                 />
                             )}
                         </button>
@@ -409,7 +453,7 @@ export function SettingsApp() {
                             onClick={() => setActiveTab('overlay')}
                         >
                             <span>Overlay</span>
-                            {state.overlayVisible && !state.overlayLocked && (
+                            {state.overlayVisible && !state.overlayLocked && !state.streamerMode && (
                                 <span
                                     className="rw-tab-dot rw-tab-dot-warn"
                                     title="Overlay is unlocked for dragging"
@@ -424,14 +468,36 @@ export function SettingsApp() {
                                 <section className="rw-section">
                                     <div className="rw-section-header">
                                         <h2 className="rw-section-title">Active Wipe</h2>
-                                        <button
-                                            type="button"
-                                            className="btn btn-compact"
-                                            disabled={busy}
-                                            onClick={() => void runAction(() => invoke('refresh_wipes'))}
-                                        >
-                                            Refresh
-                                        </button>
+                                        <div className="rw-header-actions">
+                                            {hasServerConnect && (
+                                                <button
+                                                    type="button"
+                                                    className="btn btn-compact"
+                                                    title={
+                                                        state.streamerMode
+                                                            ? 'Copy Rust client.connect command'
+                                                            : `Copy ${serverConnectCmd}`
+                                                    }
+                                                    onClick={() => {
+                                                        void runAction(async () => {
+                                                            await invoke('copy_server_connect');
+                                                            setCopiedConnect(true);
+                                                            window.setTimeout(() => setCopiedConnect(false), 2000);
+                                                        });
+                                                    }}
+                                                >
+                                                    {copiedConnect ? 'Copied' : 'Copy Connect'}
+                                                </button>
+                                            )}
+                                            <button
+                                                type="button"
+                                                className="btn btn-compact"
+                                                disabled={busy}
+                                                onClick={() => void runAction(() => invoke('refresh_wipes'))}
+                                            >
+                                                Refresh
+                                            </button>
+                                        </div>
                                     </div>
                                     <div className="card">
                                         <select
@@ -474,26 +540,46 @@ export function SettingsApp() {
                                     <section className="rw-section">
                                         <div className="rw-section-header">
                                             <h2 className="rw-section-title">Trackers</h2>
-                                            <button
-                                                type="button"
-                                                className={
-                                                    state.notificationsPaused
-                                                        ? 'btn btn-danger btn-compact'
-                                                        : 'btn btn-compact'
-                                                }
-                                                onClick={() =>
-                                                    void invoke('set_notifications_paused', {
-                                                        paused: !state.notificationsPaused,
-                                                    })
-                                                }
-                                            >
-                                                {state.notificationsPaused ? 'Paused · Resume' : 'Pause Alerts'}
-                                            </button>
+                                            <div className="rw-header-actions">
+                                                {!state.notificationsPaused && (
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-compact"
+                                                        title="Temporarily silence tracker alerts for 30 minutes"
+                                                        onClick={() =>
+                                                            void invoke('snooze_notifications', { minutes: 30 })
+                                                        }
+                                                    >
+                                                        Snooze 30m
+                                                    </button>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    className={
+                                                        state.notificationsPaused
+                                                            ? 'btn btn-danger btn-compact'
+                                                            : 'btn btn-compact'
+                                                    }
+                                                    onClick={() =>
+                                                        void invoke('set_notifications_paused', {
+                                                            paused: !state.notificationsPaused,
+                                                        })
+                                                    }
+                                                >
+                                                    {state.notificationsPaused
+                                                        ? snoozeLeft
+                                                            ? `Snoozed (${snoozeLeft}) · Resume`
+                                                            : 'Paused · Resume'
+                                                        : 'Pause Alerts'}
+                                                </button>
+                                            </div>
                                         </div>
                                         <div className="card card-flush">
                                             {state.notificationsPaused && (
                                                 <div className="rw-card-note rw-card-note-warn">
-                                                    Tracker notifications are paused on this device (overlay still updates live).
+                                                    {snoozeLeft
+                                                        ? `Tracker alerts snoozed (${snoozeLeft} remaining). Raid alarms remain active.`
+                                                        : 'Tracker notifications are paused on this device (overlay still updates live).'}
                                                 </div>
                                             )}
                                             {activeTrackers.length === 0 ? (
@@ -586,9 +672,18 @@ export function SettingsApp() {
 
                                 <section className="rw-section">
                                     <div className="rw-section-header">
-                                        <h2 className="rw-section-title">Startup</h2>
+                                        <h2 className="rw-section-title">Privacy & Startup</h2>
                                     </div>
                                     <div className="card">
+                                        <ToggleSwitch
+                                            checked={state.streamerMode ?? false}
+                                            label="Streamer Mode"
+                                            hint="Hides the overlay and masks player, clan, and alarm names on notifications."
+                                            onChange={(checked) =>
+                                                void invoke('set_streamer_mode', { enabled: checked })
+                                            }
+                                        />
+                                        <div className="rw-divider" />
                                         <ToggleSwitch
                                             checked={state.autostartEnabled ?? false}
                                             label="Launch at System Startup"
@@ -621,7 +716,7 @@ export function SettingsApp() {
                                         <ToggleSwitch
                                             checked={useCustomToasts}
                                             label="RustWatch HUD Notifications"
-                                            hint="Themed bottom-right popups (turn off to use native OS notifications)."
+                                            hint="Themed floating popups (turn off to use native OS notifications)."
                                             onChange={(checked) =>
                                                 void invoke('set_notification_style', {
                                                     useCustomToasts: checked,
@@ -631,6 +726,31 @@ export function SettingsApp() {
                                         {useCustomToasts && (
                                             <>
                                                 <div className="rw-divider" />
+                                                <div className="rw-position-section">
+                                                    <span className="rw-sublabel">Screen Corner</span>
+                                                    <div className="rw-corner-grid">
+                                                        {TOAST_CORNERS.map((opt) => (
+                                                            <button
+                                                                key={opt.id}
+                                                                type="button"
+                                                                className={
+                                                                    toastCorner === opt.id
+                                                                        ? 'btn btn-compact rw-corner-active'
+                                                                        : 'btn btn-compact'
+                                                                }
+                                                                onClick={() =>
+                                                                    void invoke('set_toast_appearance', {
+                                                                        condensed: toastCondensed,
+                                                                        scale: toastScale,
+                                                                        corner: opt.id,
+                                                                    })
+                                                                }
+                                                            >
+                                                                {opt.label}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                </div>
                                                 <div className="rw-control-row">
                                                     <span className="rw-slider-label">Notification Style</span>
                                                     <div className="rw-segmented" role="group" aria-label="Notification style">
@@ -641,6 +761,7 @@ export function SettingsApp() {
                                                                 void invoke('set_toast_appearance', {
                                                                     condensed: false,
                                                                     scale: toastScale,
+                                                                    corner: toastCorner,
                                                                 })
                                                             }
                                                         >
@@ -653,6 +774,7 @@ export function SettingsApp() {
                                                                 void invoke('set_toast_appearance', {
                                                                     condensed: true,
                                                                     scale: toastScale,
+                                                                    corner: toastCorner,
                                                                 })
                                                             }
                                                         >
@@ -673,6 +795,7 @@ export function SettingsApp() {
                                                             void invoke('set_toast_appearance', {
                                                                 condensed: toastCondensed,
                                                                 scale: Number(e.target.value),
+                                                                corner: toastCorner,
                                                             })
                                                         }
                                                     />
@@ -688,6 +811,7 @@ export function SettingsApp() {
                                                                     void invoke('set_toast_appearance', {
                                                                         condensed: toastCondensed,
                                                                         scale: 1,
+                                                                        corner: toastCorner,
                                                                     });
                                                                 }}
                                                             >
@@ -720,6 +844,99 @@ export function SettingsApp() {
                                                 </label>
                                             </>
                                         )}
+                                        <div className="rw-divider" />
+                                        <ToggleSwitch
+                                            checked={state.trackerSoundEnabled ?? false}
+                                            label="Play Sound on Tracker Alerts"
+                                            hint="Play a subtle chime when a tracked player comes online, leaves, or renames."
+                                            onChange={(checked) =>
+                                                void invoke('set_tracker_sound_config', {
+                                                    enabled: checked,
+                                                    volume: state.trackerSoundVolume ?? 0.45,
+                                                })
+                                            }
+                                        />
+                                        {state.trackerSoundEnabled && (
+                                            <>
+                                                <div className="rw-sound-picker">
+                                                    <div className="rw-sound-row">
+                                                        <span className="rw-slider-label">Alert Chime</span>
+                                                        <span
+                                                            className={
+                                                                state.trackerSoundCustomMissing
+                                                                    ? 'rw-sound-file rw-sound-file-warn'
+                                                                    : 'rw-sound-file'
+                                                            }
+                                                            title={state.trackerSoundCustomPath ?? 'Built-in Soft Chime'}
+                                                        >
+                                                            {audioFileLabel(
+                                                                state.trackerSoundCustomPath,
+                                                                'Soft Chime (Default)',
+                                                            )}
+                                                        </span>
+                                                    </div>
+                                                    {state.trackerSoundCustomMissing && (
+                                                        <span className="rw-sound-missing">
+                                                            Custom chime not found — falling back to Soft Chime.
+                                                        </span>
+                                                    )}
+                                                    <div className="rw-sound-actions">
+                                                        <button
+                                                            type="button"
+                                                            className="btn btn-compact"
+                                                            disabled={busy}
+                                                            onClick={() =>
+                                                                void runAction(async () => {
+                                                                    await invoke('pick_tracker_sound');
+                                                                })
+                                                            }
+                                                        >
+                                                            Choose Audio...
+                                                        </button>
+                                                        {state.trackerSoundCustomPath && (
+                                                            <button
+                                                                type="button"
+                                                                className="btn btn-ghost btn-compact"
+                                                                onClick={() =>
+                                                                    void invoke('clear_tracker_sound_custom')
+                                                                }
+                                                            >
+                                                                Use Default
+                                                            </button>
+                                                        )}
+                                                        <span className="rw-sound-actions-right">
+                                                            <button
+                                                                type="button"
+                                                                className="btn btn-compact"
+                                                                onClick={() => void invoke('preview_tracker_sound')}
+                                                            >
+                                                                Preview
+                                                            </button>
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                                <label className="rw-slider-row">
+                                                    <span className="rw-slider-label">Chime Volume</span>
+                                                    <input
+                                                        type="range"
+                                                        className="rw-range"
+                                                        min={0.1}
+                                                        max={1}
+                                                        step={0.05}
+                                                        value={state.trackerSoundVolume ?? 0.45}
+                                                        onChange={(e) =>
+                                                            void invoke('set_tracker_sound_config', {
+                                                                enabled: state.trackerSoundEnabled,
+                                                                volume: Number(e.target.value),
+                                                            })
+                                                        }
+                                                    />
+                                                    <span className="rw-slider-val tabular">
+                                                        {`${Math.round((state.trackerSoundVolume ?? 0.45) * 100)}%`}
+                                                    </span>
+                                                </label>
+                                            </>
+                                        )}
                                     </div>
                                 </section>
 
@@ -743,6 +960,25 @@ export function SettingsApp() {
                                                 void invoke('set_raid_alarm_config', {
                                                     enabled: checked,
                                                     volume: state.raidSirenVolume,
+                                                    repeat: state.raidAlarmRepeat ?? false,
+                                                })
+                                            }
+                                        />
+                                        <ToggleSwitch
+                                            checked={state.raidAlarmRepeat ?? false}
+                                            disabled={!state.raidAlarmEnabled}
+                                            title={
+                                                state.raidAlarmEnabled
+                                                    ? undefined
+                                                    : 'Enable the raid siren first to repeat until silenced'
+                                            }
+                                            label="Repeat Siren Until Silenced"
+                                            hint="Loops alarm audio until silenced (auto-stops after 2 minutes)."
+                                            onChange={(checked) =>
+                                                void invoke('set_raid_alarm_config', {
+                                                    enabled: state.raidAlarmEnabled,
+                                                    volume: state.raidSirenVolume,
+                                                    repeat: checked,
                                                 })
                                             }
                                         />
@@ -758,7 +994,10 @@ export function SettingsApp() {
                                                     }
                                                     title={state.raidAlarmCustomPath ?? 'Built-in Air Raid Horn'}
                                                 >
-                                                    {audioFileLabel(state.raidAlarmCustomPath)}
+                                                    {audioFileLabel(
+                                                        state.raidAlarmCustomPath,
+                                                        'Air Raid Horn (Default)',
+                                                    )}
                                                 </span>
                                             </div>
                                             {state.raidAlarmCustomMissing && (
@@ -823,6 +1062,7 @@ export function SettingsApp() {
                                                     void invoke('set_raid_alarm_config', {
                                                         enabled: state.raidAlarmEnabled,
                                                         volume: Number(e.target.value),
+                                                        repeat: state.raidAlarmRepeat ?? false,
                                                     })
                                                 }
                                             />
@@ -840,7 +1080,7 @@ export function SettingsApp() {
                                 <div className="rw-section-header">
                                     <div className="rw-section-title-group">
                                         <h2 className="rw-section-title">Overlay HUD</h2>
-                                        {state.overlayVisible && !state.overlayLocked && (
+                                        {state.overlayVisible && !state.overlayLocked && !state.streamerMode && (
                                             <span className="rw-badge rw-badge-warn">Unlocked</span>
                                         )}
                                     </div>
@@ -853,6 +1093,20 @@ export function SettingsApp() {
                                     </button>
                                 </div>
                                 <div className="card">
+                                    {state.streamerMode && (
+                                        <div className="rw-inline-notice">
+                                            <span>Overlay is hidden while Streamer Mode is active.</span>
+                                            <button
+                                                type="button"
+                                                className="btn btn-compact"
+                                                onClick={() =>
+                                                    void invoke('set_streamer_mode', { enabled: false })
+                                                }
+                                            >
+                                                Turn Off
+                                            </button>
+                                        </div>
+                                    )}
                                     <ToggleSwitch
                                         checked={state.overlayVisible}
                                         label="Show Overlay"

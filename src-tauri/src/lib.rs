@@ -16,23 +16,40 @@ use serde::Deserialize;
 use state::{
     compute_unique_online_count, ActiveAlarmBanner, ConnectionStatus, DesktopAppState,
     DesktopFeedEvent, DesktopToast, DesktopToastSnapshot, DesktopTracker, DesktopUpdateState,
-    DesktopWipe, MonitorInfo, PersistedConfig, ToastKind, TrackerAlertPrefs, UpdateStatus,
+    DesktopWipe, MonitorInfo, PersistedConfig, ToastCorner, ToastKind, TrackerAlertPrefs,
+    UpdateStatus,
 };
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use stream::spawn_wipe_stream;
-use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 
 pub struct UpdateMenuItem(pub MenuItem<tauri::Wry>);
+
+pub struct TrayMenuHandles {
+    pub copy_connect: MenuItem<tauri::Wry>,
+    pub silence_alarm: MenuItem<tauri::Wry>,
+    pub pause_notifications: CheckMenuItem<tauri::Wry>,
+    pub streamer_mode: CheckMenuItem<tauri::Wry>,
+    pub lock_overlay: MenuItem<tauri::Wry>,
+}
 
 /// Process-wide OS environment setup invoked from `main.rs` before GTK/WebKit starts.
 pub fn init_process_env() {
     platform::init_process_env();
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 pub struct CoreInner {
@@ -66,12 +83,19 @@ pub struct SharedCore {
     pub inner: Mutex<CoreInner>,
     save_lock: Mutex<()>,
     geometry_save_gen: AtomicU64,
+    snooze_gen: AtomicU64,
     next_toast_id: AtomicU64,
 }
 
 impl SharedCore {
     fn new() -> Self {
-        let config = PersistedConfig::load();
+        let mut config = PersistedConfig::load();
+        if let Some(until) = config.notifications_snooze_until_ms {
+            if until <= now_epoch_ms() {
+                config.notifications_snooze_until_ms = None;
+                config.notifications_paused = false;
+            }
+        }
         let saved = load_saved_credential();
         let signed_in = saved.is_some();
         let http = Client::builder()
@@ -84,6 +108,7 @@ impl SharedCore {
             siren: SirenController::default(),
             save_lock: Mutex::new(()),
             geometry_save_gen: AtomicU64::new(0),
+            snooze_gen: AtomicU64::new(0),
             next_toast_id: AtomicU64::new(0),
             inner: Mutex::new(CoreInner {
                 credential: saved,
@@ -122,8 +147,6 @@ impl SharedCore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Synchronously serialize and atomically persist the latest config.
-    /// Safe to call right before app exit or restart.
     pub fn save_config_sync(&self) {
         let _io_guard = self
             .save_lock
@@ -133,14 +156,11 @@ impl SharedCore {
         snapshot.save();
     }
 
-    /// Persist the latest config on a blocking worker, serialized via `save_lock`
-    /// so rapid slider changes never race on the temp file or write stale state.
     pub fn persist_config(self: &Arc<Self>) {
         let core = Arc::clone(self);
         tauri::async_runtime::spawn_blocking(move || core.save_config_sync());
     }
 
-    /// Debounced save for high-frequency window move/resize events.
     pub fn schedule_geometry_save(self: &Arc<Self>) {
         let gen = self.geometry_save_gen.fetch_add(1, Ordering::AcqRel) + 1;
         let core = Arc::clone(self);
@@ -150,6 +170,86 @@ impl SharedCore {
                 core.persist_config();
             }
         });
+    }
+
+    /// Checks whether notifications are currently paused/snoozed, automatically
+    /// clearing an expired snooze window.
+    pub fn is_notifications_paused_now(self: &Arc<Self>, app: &AppHandle) -> bool {
+        let (paused, expired) = {
+            let mut inner = self.lock_inner();
+            if let Some(until) = inner.config.notifications_snooze_until_ms {
+                if until <= now_epoch_ms() {
+                    inner.config.notifications_snooze_until_ms = None;
+                    inner.config.notifications_paused = false;
+                    (false, true)
+                } else {
+                    (true, false)
+                }
+            } else {
+                (inner.config.notifications_paused, false)
+            }
+        };
+        if expired {
+            self.persist_config();
+            self.emit_state(app);
+        }
+        paused
+    }
+
+    pub fn start_snooze(self: &Arc<Self>, app: &AppHandle, minutes: u32) {
+        let clamped_mins = minutes.clamp(5, 480) as u64;
+        let until_ms = now_epoch_ms().saturating_add(clamped_mins * 60_000);
+        {
+            let mut inner = self.lock_inner();
+            inner.config.notifications_paused = true;
+            inner.config.notifications_snooze_until_ms = Some(until_ms);
+        }
+        self.persist_config();
+        self.emit_state(app);
+        self.schedule_snooze_resume(app, until_ms);
+    }
+
+    fn schedule_snooze_resume(self: &Arc<Self>, app: &AppHandle, until_ms: u64) {
+        let my_gen = self.snooze_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let core = Arc::clone(self);
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let wait_ms = until_ms.saturating_sub(now_epoch_ms());
+            if wait_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+            }
+            if core.snooze_gen.load(Ordering::Acquire) != my_gen {
+                return;
+            }
+            let cleared = {
+                let mut inner = core.lock_inner();
+                if inner.config.notifications_snooze_until_ms == Some(until_ms) {
+                    inner.config.notifications_snooze_until_ms = None;
+                    inner.config.notifications_paused = false;
+                    true
+                } else {
+                    false
+                }
+            };
+            if cleared {
+                core.persist_config();
+                core.emit_state(&app_clone);
+            }
+        });
+    }
+
+    pub fn active_server_connect(&self) -> Option<String> {
+        let inner = self.lock_inner();
+        let selected = inner.config.selected_wipe_id.as_deref()?;
+        let wipe = inner.wipes.iter().find(|w| w.id == selected)?;
+        let ip = wipe.server_ip.as_deref()?.trim();
+        if ip.is_empty() {
+            return None;
+        }
+        match wipe.server_port {
+            Some(port) => Some(format!("client.connect {ip}:{port}")),
+            None => Some(format!("client.connect {ip}")),
+        }
     }
 
     pub fn snapshot(&self) -> DesktopAppState {
@@ -166,6 +266,12 @@ impl SharedCore {
         let raid_alarm_custom_missing = inner
             .config
             .raid_alarm_custom_path
+            .as_deref()
+            .map(|p| !Path::new(p).is_file())
+            .unwrap_or(false);
+        let tracker_sound_custom_missing = inner
+            .config
+            .tracker_sound_custom_path
             .as_deref()
             .map(|p| !Path::new(p).is_file())
             .unwrap_or(false);
@@ -188,8 +294,13 @@ impl SharedCore {
             tracker_prefs,
             raid_alarm_enabled: inner.config.raid_alarm_enabled,
             raid_siren_volume: inner.config.raid_siren_volume,
+            raid_alarm_repeat: inner.config.raid_alarm_repeat,
             raid_alarm_custom_path: inner.config.raid_alarm_custom_path.clone(),
             raid_alarm_custom_missing,
+            tracker_sound_enabled: inner.config.tracker_sound_enabled,
+            tracker_sound_volume: inner.config.tracker_sound_volume,
+            tracker_sound_custom_path: inner.config.tracker_sound_custom_path.clone(),
+            tracker_sound_custom_missing,
             overlay_visible: inner.config.overlay_visible,
             overlay_locked: inner.config.overlay_locked,
             overlay_layer_shell: inner.caps.overlay_layer_shell,
@@ -212,10 +323,13 @@ impl SharedCore {
             overlay_monitor_id: inner.config.overlay_monitor_id.clone(),
             monitors: inner.monitors.clone(),
             notifications_paused: inner.config.notifications_paused,
+            notifications_snooze_until_ms: inner.config.notifications_snooze_until_ms,
+            streamer_mode: inner.config.streamer_mode,
             use_custom_toasts: inner.config.use_custom_toasts,
             toast_duration_secs: inner.config.toast_duration_secs,
             toast_condensed: inner.config.toast_condensed,
             toast_scale: inner.config.toast_scale,
+            toast_corner: inner.config.toast_corner,
             unique_online_count,
             server_players: inner.server_players,
             server_max_players: inner.server_max_players,
@@ -234,11 +348,23 @@ impl SharedCore {
             toasts: inner.toasts.clone(),
             condensed: inner.config.toast_condensed,
             scale: inner.config.toast_scale.clamp(0.7, 1.5),
+            corner: inner.config.toast_corner,
         }
     }
 
     pub fn emit_state(&self, app: &AppHandle) {
-        let _ = app.emit("state_updated", self.snapshot());
+        let snap = self.snapshot();
+        sync_tray_menu(app, &snap, self.active_server_connect().is_some());
+        let _ = app.emit("state_updated", snap);
+    }
+
+    fn effective_overlay_visible(&self) -> (bool, bool, PlatformCaps) {
+        let inner = self.lock_inner();
+        let show = inner.credential.is_some()
+            && inner.config.selected_wipe_id.is_some()
+            && inner.config.overlay_visible
+            && !inner.config.streamer_mode;
+        (show, inner.config.overlay_locked, inner.caps)
     }
 
     fn sync_toast_window(&self, app: &AppHandle) {
@@ -249,6 +375,7 @@ impl SharedCore {
                     toasts: inner.toasts.clone(),
                     condensed: inner.config.toast_condensed,
                     scale: inner.config.toast_scale.clamp(0.7, 1.5),
+                    corner: inner.config.toast_corner,
                 },
                 inner.config.overlay_monitor_id.clone(),
                 inner.caps,
@@ -269,6 +396,7 @@ impl SharedCore {
             preferred_monitor_id.as_deref(),
             logical_w,
             logical_h,
+            snap.corner,
         );
         if let Some(win) = app.get_webview_window("toasts") {
             let _ = win.set_always_on_top(true);
@@ -286,12 +414,48 @@ impl SharedCore {
         tracker_name: Option<String>,
         critical: bool,
     ) {
-        let (use_custom, toast_duration_secs) = {
+        let (use_custom, toast_duration_secs, streamer_mode) = {
             let inner = self.lock_inner();
-            (inner.config.use_custom_toasts, inner.config.toast_duration_secs)
+            (
+                inner.config.use_custom_toasts,
+                inner.config.toast_duration_secs,
+                inner.config.streamer_mode,
+            )
         };
+
+        // Mask sensitive player, clan, tracker, and alarm names while Streamer Mode is active.
+        let (safe_title, safe_body, safe_tracker) = if streamer_mode {
+            match kind {
+                ToastKind::Online => (
+                    "Tracked Player Came Online".to_string(),
+                    "Streamer Mode active".to_string(),
+                    None,
+                ),
+                ToastKind::Offline => (
+                    "Tracked Player Went Offline".to_string(),
+                    "Streamer Mode active".to_string(),
+                    None,
+                ),
+                ToastKind::Rename => (
+                    "Tracked Player Renamed".to_string(),
+                    "Streamer Mode active".to_string(),
+                    None,
+                ),
+                ToastKind::RaidAlarm => (
+                    "Raid Alarm Triggered".to_string(),
+                    "Streamer Mode active · Silence to stop audio on this device.".to_string(),
+                    None,
+                ),
+                ToastKind::Update | ToastKind::Info => {
+                    (title.to_string(), body.to_string(), tracker_name)
+                }
+            }
+        } else {
+            (title.to_string(), body.to_string(), tracker_name)
+        };
+
         if !use_custom {
-            send_native_notification(app, title, body, critical);
+            send_native_notification(app, &safe_title, &safe_body, critical);
             return;
         }
 
@@ -307,9 +471,9 @@ impl SharedCore {
         let toast = DesktopToast {
             id,
             kind,
-            title: title.to_string(),
-            body: body.to_string(),
-            tracker_name,
+            title: safe_title,
+            body: safe_body,
+            tracker_name: safe_tracker,
             critical,
             duration_ms,
         };
@@ -414,6 +578,27 @@ impl SharedCore {
             spawn_wipe_stream(app.clone(), Arc::clone(self), wipe_id, rx);
         }
     }
+}
+
+fn sync_tray_menu(app: &AppHandle, snap: &DesktopAppState, has_connect: bool) {
+    let Some(handles) = app.try_state::<TrayMenuHandles>() else {
+        return;
+    };
+    let _ = handles.copy_connect.set_enabled(has_connect);
+    let alarm_active = snap.siren_playing || snap.active_raid_banner.is_some();
+    let _ = handles.silence_alarm.set_enabled(alarm_active);
+    let _ = handles.pause_notifications.set_checked(snap.notifications_paused);
+    let _ = handles.streamer_mode.set_checked(snap.streamer_mode);
+    let overlay_can_lock = snap.signed_in
+        && snap.selected_wipe_id.is_some()
+        && snap.overlay_visible
+        && !snap.streamer_mode;
+    let _ = handles.lock_overlay.set_enabled(overlay_can_lock);
+    let _ = handles.lock_overlay.set_text(if snap.overlay_locked {
+        "Unlock Overlay"
+    } else {
+        "Lock Overlay"
+    });
 }
 
 #[derive(Debug, Deserialize)]
@@ -757,23 +942,28 @@ async fn refresh_wipes(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Resu
 
 #[tauri::command]
 fn select_wipe(app: AppHandle, core: State<'_, Arc<SharedCore>>, wipe_id: Option<String>) {
-    let caps = {
+    {
         let mut inner = core.lock_inner();
         inner.config.selected_wipe_id = wipe_id;
         inner.active_raid_banner = None;
-        inner.caps
-    };
+    }
     let shared = Arc::clone(core.inner());
     shared.persist_config();
     shared.restart_stream(&app);
-    let snap = shared.snapshot();
-    platform::sync_overlay_window(
-        &app,
-        caps,
-        snap.signed_in && snap.selected_wipe_id.is_some() && snap.overlay_visible,
-        snap.overlay_locked,
-    );
+    let (show, locked, caps) = shared.effective_overlay_visible();
+    platform::sync_overlay_window(&app, caps, show, locked);
     shared.emit_state(&app);
+}
+
+#[tauri::command]
+fn copy_server_connect(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<String, String> {
+    let cmd = core
+        .active_server_connect()
+        .ok_or_else(|| "No server IP available for the selected wipe.".to_string())?;
+    app.clipboard()
+        .write_text(cmd.clone())
+        .map_err(|e| format!("Could not copy to clipboard: {e}"))?;
+    Ok(cmd)
 }
 
 #[tauri::command]
@@ -809,11 +999,13 @@ fn set_raid_alarm_config(
     core: State<'_, Arc<SharedCore>>,
     enabled: bool,
     volume: f32,
+    repeat: bool,
 ) {
     {
         let mut inner = core.lock_inner();
         inner.config.raid_alarm_enabled = enabled;
         inner.config.raid_siren_volume = volume.clamp(0.05, 1.0);
+        inner.config.raid_alarm_repeat = repeat;
     }
     core.inner().persist_config();
     core.emit_state(&app);
@@ -856,17 +1048,18 @@ fn preview_raid_sound(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
             inner.config.raid_siren_volume,
         )
     };
-    core.siren.play_raid_siren(custom_path, volume);
+    core.siren.play_raid_siren(custom_path, volume, false);
     core.emit_state(&app);
 }
 
 #[tauri::command]
 fn test_raid_alarm(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
-    let (custom_path, volume) = {
+    let (custom_path, volume, repeat) = {
         let inner = core.lock_inner();
         (
             inner.config.raid_alarm_custom_path.clone(),
             inner.config.raid_siren_volume,
+            inner.config.raid_alarm_repeat,
         )
     };
     core.inner().notify(
@@ -877,12 +1070,76 @@ fn test_raid_alarm(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
         None,
         true,
     );
-    core.siren.play_raid_siren(custom_path, volume);
+    core.siren.play_raid_siren(custom_path, volume, repeat);
     core.emit_state(&app);
 }
 
 #[tauri::command]
+fn set_tracker_sound_config(
+    app: AppHandle,
+    core: State<'_, Arc<SharedCore>>,
+    enabled: bool,
+    volume: f32,
+) {
+    {
+        let mut inner = core.lock_inner();
+        inner.config.tracker_sound_enabled = enabled;
+        inner.config.tracker_sound_volume = volume.clamp(0.05, 1.0);
+    }
+    core.inner().persist_config();
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+async fn pick_tracker_sound(
+    app: AppHandle,
+    core: State<'_, Arc<SharedCore>>,
+) -> Result<Option<String>, String> {
+    let Some(path) = platform::pick_audio_file().await else {
+        return Ok(None);
+    };
+    validate_audio_file(&path)?;
+    {
+        let mut inner = core.lock_inner();
+        inner.config.tracker_sound_custom_path = Some(path.clone());
+    }
+    core.inner().persist_config();
+    core.emit_state(&app);
+    Ok(Some(path))
+}
+
+#[tauri::command]
+fn clear_tracker_sound_custom(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
+    {
+        let mut inner = core.lock_inner();
+        inner.config.tracker_sound_custom_path = None;
+    }
+    core.inner().persist_config();
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn preview_tracker_sound(core: State<'_, Arc<SharedCore>>) {
+    let (custom_path, volume) = {
+        let inner = core.lock_inner();
+        (
+            inner.config.tracker_sound_custom_path.clone(),
+            inner.config.tracker_sound_volume,
+        )
+    };
+    core.siren.play_tracker_ping(custom_path, volume);
+}
+
+#[tauri::command]
 fn test_notification(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
+    let (play_chime, chime_path, chime_vol) = {
+        let inner = core.lock_inner();
+        (
+            inner.config.tracker_sound_enabled,
+            inner.config.tracker_sound_custom_path.clone(),
+            inner.config.tracker_sound_volume,
+        )
+    };
     core.inner().notify(
         &app,
         ToastKind::Online,
@@ -891,6 +1148,9 @@ fn test_notification(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
         Some("Sample Tracker".to_string()),
         false,
     );
+    if play_chime {
+        core.siren.play_tracker_ping(chime_path, chime_vol);
+    }
 }
 
 #[tauri::command]
@@ -926,11 +1186,13 @@ fn set_toast_appearance(
     core: State<'_, Arc<SharedCore>>,
     condensed: bool,
     scale: f32,
+    corner: ToastCorner,
 ) {
     let has_active_toasts = {
         let mut inner = core.lock_inner();
         inner.config.toast_condensed = condensed;
         inner.config.toast_scale = scale.clamp(0.7, 1.5);
+        inner.config.toast_corner = corner;
         !inner.toasts.is_empty()
     };
     core.inner().persist_config();
@@ -963,44 +1225,57 @@ fn silence_raid_alarm(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
 
 #[tauri::command]
 fn set_notifications_paused(app: AppHandle, core: State<'_, Arc<SharedCore>>, paused: bool) {
+    core.snooze_gen.fetch_add(1, Ordering::AcqRel);
     {
         let mut inner = core.lock_inner();
         inner.config.notifications_paused = paused;
+        inner.config.notifications_snooze_until_ms = None;
     }
     core.inner().persist_config();
-    if let Some(item) = app.try_state::<CheckMenuItem<tauri::Wry>>() {
-        let _ = item.set_checked(paused);
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn snooze_notifications(app: AppHandle, core: State<'_, Arc<SharedCore>>, minutes: u32) {
+    core.inner().start_snooze(&app, minutes);
+}
+
+#[tauri::command]
+fn set_streamer_mode(app: AppHandle, core: State<'_, Arc<SharedCore>>, enabled: bool) {
+    {
+        let mut inner = core.lock_inner();
+        inner.config.streamer_mode = enabled;
     }
+    core.inner().persist_config();
+    let (show, locked, caps) = core.effective_overlay_visible();
+    platform::sync_overlay_window(&app, caps, show, locked);
     core.emit_state(&app);
 }
 
 #[tauri::command]
 fn set_overlay_visible(app: AppHandle, core: State<'_, Arc<SharedCore>>, visible: bool) {
-    let (locked, caps) = {
+    {
         let mut inner = core.lock_inner();
         inner.config.overlay_visible = visible;
-        (inner.config.overlay_locked, inner.caps)
-    };
+    }
     core.inner().persist_config();
-    platform::sync_overlay_window(&app, caps, visible, locked);
+    let (show, locked, caps) = core.effective_overlay_visible();
+    platform::sync_overlay_window(&app, caps, show, locked);
     core.emit_state(&app);
 }
 
 #[tauri::command]
 fn set_overlay_locked(app: AppHandle, core: State<'_, Arc<SharedCore>>, locked: bool) {
-    let (visible, caps, config_snapshot) = {
+    let config_snapshot = {
         let mut inner = core.lock_inner();
         inner.config.overlay_locked = locked;
-        (
-            inner.config.overlay_visible,
-            inner.caps,
-            inner.config.clone(),
-        )
+        inner.config.clone()
     };
     core.inner().persist_config();
     core.emit_state(&app);
-    platform::sync_overlay_window(&app, caps, visible, locked);
-    if visible {
+    let (show, _, caps) = core.effective_overlay_visible();
+    platform::sync_overlay_window(&app, caps, show, locked);
+    if show {
         apply_overlay_size_from_config(&app, &config_snapshot, caps);
     }
 }
@@ -1304,6 +1579,7 @@ pub fn run() {
     let startup_core = Arc::clone(&core);
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -1322,12 +1598,17 @@ pub fn run() {
             sign_out,
             refresh_wipes,
             select_wipe,
+            copy_server_connect,
             set_tracker_prefs,
             set_raid_alarm_config,
             pick_raid_alarm_sound,
             clear_raid_alarm_custom_sound,
             preview_raid_sound,
             test_raid_alarm,
+            set_tracker_sound_config,
+            pick_tracker_sound,
+            clear_tracker_sound_custom,
+            preview_tracker_sound,
             test_notification,
             set_notification_style,
             set_toast_duration,
@@ -1336,6 +1617,8 @@ pub fn run() {
             dismiss_toast,
             silence_raid_alarm,
             set_notifications_paused,
+            snooze_notifications,
+            set_streamer_mode,
             set_overlay_visible,
             set_overlay_locked,
             set_overlay_opacity,
@@ -1399,14 +1682,15 @@ pub fn run() {
         })
         .setup(move |app| {
             let launched_at_startup = std::env::args().any(|a| a == "--autostart");
-            let hide_main_once = {
+            let (hide_main_once, pending_snooze_until) = {
                 let mut inner = startup_core.lock_inner();
-                if inner.config.start_hidden_once {
+                let hide = if inner.config.start_hidden_once {
                     inner.config.start_hidden_once = false;
                     true
                 } else {
                     false
-                }
+                };
+                (hide, inner.config.notifications_snooze_until_ms)
             };
             if hide_main_once {
                 startup_core.persist_config();
@@ -1416,6 +1700,9 @@ pub fn run() {
                     let _ = win.hide();
                 }
             }
+            if let Some(until_ms) = pending_snooze_until {
+                startup_core.schedule_snooze_resume(app.handle(), until_ms);
+            }
 
             if option_env!("RUSTWATCH_UPDATER_ENABLED").is_some() {
                 app.handle()
@@ -1423,15 +1710,66 @@ pub fn run() {
                 updater::spawn_auto_updater(app.handle().clone(), Arc::clone(&startup_core));
             }
 
-            let initial_paused = startup_core.lock_inner().config.notifications_paused;
+            let (initial_paused, initial_streamer, initial_locked) = {
+                let inner = startup_core.lock_inner();
+                (
+                    inner.config.notifications_paused,
+                    inner.config.streamer_mode,
+                    inner.config.overlay_locked,
+                )
+            };
             let show_item = MenuItem::with_id(app, "show", "Open Settings", true, None::<&str>)?;
+            let copy_connect_item = MenuItem::with_id(
+                app,
+                "copy_connect",
+                "Copy Server Connect",
+                false,
+                None::<&str>,
+            )?;
+            let sep1 = PredefinedMenuItem::separator(app)?;
+            let silence_item = MenuItem::with_id(
+                app,
+                "silence_alarm",
+                "Silence Raid Alarm",
+                false,
+                None::<&str>,
+            )?;
             let pause_item =
                 CheckMenuItemBuilder::with_id("pause_notifications", "Pause Notifications")
                     .checked(initial_paused)
                     .build(app)?;
-            app.manage(pause_item.clone());
+            let snooze_30_item = MenuItem::with_id(
+                app,
+                "snooze_30",
+                "Snooze Alerts (30m)",
+                true,
+                None::<&str>,
+            )?;
+            let snooze_60_item = MenuItem::with_id(
+                app,
+                "snooze_60",
+                "Snooze Alerts (1h)",
+                true,
+                None::<&str>,
+            )?;
+            let streamer_item = CheckMenuItemBuilder::with_id("streamer_mode", "Streamer Mode")
+                .checked(initial_streamer)
+                .build(app)?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
             let overlay_item =
                 MenuItem::with_id(app, "toggle_overlay", "Toggle Overlay", true, None::<&str>)?;
+            let lock_overlay_item = MenuItem::with_id(
+                app,
+                "toggle_overlay_lock",
+                if initial_locked {
+                    "Unlock Overlay"
+                } else {
+                    "Lock Overlay"
+                },
+                false,
+                None::<&str>,
+            )?;
+            let sep3 = PredefinedMenuItem::separator(app)?;
             let web_item =
                 MenuItem::with_id(app, "open_web", "Open RustWatch", true, None::<&str>)?;
             let update_item = MenuItem::with_id(
@@ -1442,13 +1780,29 @@ pub fn run() {
                 None::<&str>,
             )?;
             app.manage(UpdateMenuItem(update_item.clone()));
+            app.manage(TrayMenuHandles {
+                copy_connect: copy_connect_item.clone(),
+                silence_alarm: silence_item.clone(),
+                pause_notifications: pause_item.clone(),
+                streamer_mode: streamer_item.clone(),
+                lock_overlay: lock_overlay_item.clone(),
+            });
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
                 &[
                     &show_item,
+                    &copy_connect_item,
+                    &sep1,
+                    &silence_item,
                     &pause_item,
+                    &snooze_30_item,
+                    &snooze_60_item,
+                    &streamer_item,
+                    &sep2,
                     &overlay_item,
+                    &lock_overlay_item,
+                    &sep3,
                     &web_item,
                     &update_item,
                     &quit_item,
@@ -1467,33 +1821,77 @@ pub fn run() {
                             let _ = win.set_focus();
                         }
                     }
+                    "copy_connect" => {
+                        let core = app.state::<Arc<SharedCore>>();
+                        if let Some(cmd) = core.active_server_connect() {
+                            let _ = app.clipboard().write_text(cmd);
+                        }
+                    }
+                    "silence_alarm" => {
+                        let core = app.state::<Arc<SharedCore>>();
+                        core.siren.silence();
+                        {
+                            let mut inner = core.lock_inner();
+                            inner.active_raid_banner = None;
+                        }
+                        core.clear_critical_toasts(app);
+                        core.emit_state(app);
+                    }
                     "pause_notifications" => {
                         let core = app.state::<Arc<SharedCore>>();
-                        let paused = {
+                        core.snooze_gen.fetch_add(1, Ordering::AcqRel);
+                        {
                             let mut inner = core.lock_inner();
                             inner.config.notifications_paused = !inner.config.notifications_paused;
-                            inner.config.notifications_paused
-                        };
-                        core.inner().persist_config();
-                        if let Some(item) = app.try_state::<CheckMenuItem<tauri::Wry>>() {
-                            let _ = item.set_checked(paused);
+                            inner.config.notifications_snooze_until_ms = None;
                         }
+                        core.inner().persist_config();
+                        core.emit_state(app);
+                    }
+                    "snooze_30" => {
+                        let core = app.state::<Arc<SharedCore>>();
+                        core.inner().start_snooze(app, 30);
+                    }
+                    "snooze_60" => {
+                        let core = app.state::<Arc<SharedCore>>();
+                        core.inner().start_snooze(app, 60);
+                    }
+                    "streamer_mode" => {
+                        let core = app.state::<Arc<SharedCore>>();
+                        {
+                            let mut inner = core.lock_inner();
+                            inner.config.streamer_mode = !inner.config.streamer_mode;
+                        }
+                        core.inner().persist_config();
+                        let (show, locked, caps) = core.effective_overlay_visible();
+                        platform::sync_overlay_window(app, caps, show, locked);
                         core.emit_state(app);
                     }
                     "toggle_overlay" => {
                         let core = app.state::<Arc<SharedCore>>();
-                        let (visible, locked, caps) = {
+                        {
                             let mut inner = core.lock_inner();
                             inner.config.overlay_visible = !inner.config.overlay_visible;
-                            (
-                                inner.config.overlay_visible,
-                                inner.config.overlay_locked,
-                                inner.caps,
-                            )
+                        }
+                        core.inner().persist_config();
+                        let (show, locked, caps) = core.effective_overlay_visible();
+                        platform::sync_overlay_window(app, caps, show, locked);
+                        core.emit_state(app);
+                    }
+                    "toggle_overlay_lock" => {
+                        let core = app.state::<Arc<SharedCore>>();
+                        let (locked, config_snapshot) = {
+                            let mut inner = core.lock_inner();
+                            inner.config.overlay_locked = !inner.config.overlay_locked;
+                            (inner.config.overlay_locked, inner.config.clone())
                         };
                         core.inner().persist_config();
-                        platform::sync_overlay_window(app, caps, visible, locked);
                         core.emit_state(app);
+                        let (show, _, caps) = core.effective_overlay_visible();
+                        platform::sync_overlay_window(app, caps, show, locked);
+                        if show {
+                            apply_overlay_size_from_config(app, &config_snapshot, caps);
+                        }
                     }
                     "open_web" => {
                         let _ = platform::open_external_url(app, base_url());
@@ -1581,14 +1979,8 @@ pub fn run() {
                 if boot_core.snapshot().signed_in {
                     let _ = fetch_wipes_internal(&handle, &boot_core).await;
                     boot_core.restart_stream(&handle);
-                    let snap = boot_core.snapshot();
-                    let caps = boot_core.lock_inner().caps;
-                    platform::sync_overlay_window(
-                        &handle,
-                        caps,
-                        snap.selected_wipe_id.is_some() && snap.overlay_visible,
-                        snap.overlay_locked,
-                    );
+                    let (show, locked, caps) = boot_core.effective_overlay_visible();
+                    platform::sync_overlay_window(&handle, caps, show, locked);
                 }
             });
 

@@ -70,6 +70,8 @@ export interface DesktopFeedEvent {
 
 export type ToastKind = 'online' | 'offline' | 'rename' | 'raid_alarm' | 'update' | 'info';
 
+export type ToastCorner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
+
 export type UpdateStatus =
     | 'idle'
     | 'checking'
@@ -104,6 +106,7 @@ export interface DesktopToastSnapshot {
     toasts: DesktopToast[];
     condensed: boolean;
     scale: number;
+    corner: ToastCorner;
 }
 
 export interface DesktopAppState {
@@ -120,8 +123,13 @@ export interface DesktopAppState {
     trackerPrefs: Record<string, TrackerAlertPrefs>;
     raidAlarmEnabled: boolean;
     raidSirenVolume: number;
+    raidAlarmRepeat: boolean;
     raidAlarmCustomPath: string | null;
     raidAlarmCustomMissing: boolean;
+    trackerSoundEnabled: boolean;
+    trackerSoundVolume: number;
+    trackerSoundCustomPath: string | null;
+    trackerSoundCustomMissing: boolean;
     overlayVisible: boolean;
     overlayLocked: boolean;
     overlayLayerShell: boolean;
@@ -140,10 +148,13 @@ export interface DesktopAppState {
     overlayMonitorId: string | null;
     monitors: MonitorInfo[];
     notificationsPaused: boolean;
+    notificationsSnoozeUntilMs: number | null;
+    streamerMode: boolean;
     useCustomToasts: boolean;
     toastDurationSecs: number;
     toastCondensed: boolean;
     toastScale: number;
+    toastCorner: ToastCorner;
     uniqueOnlineCount: number | null;
     serverPlayers: number | null;
     serverMaxPlayers: number | null;
