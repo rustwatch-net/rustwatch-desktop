@@ -3,21 +3,27 @@
 Open-source, cross-platform desktop companion for [RustWatch](https://rustwatch.net) (Windows, macOS, and Linux X11/Wayland).
 
 ## Download
+
 Download the latest prebuilt installer from [**GitHub Releases**](https://github.com/rustwatch-net/rustwatch-desktop/releases/latest):
 
-- **Windows:** `.msi` or `-setup.exe`
+- **Windows:** `-setup.exe` (NSIS installer) or `.msi`
 - **macOS (Apple Silicon & Intel):** universal `.dmg`
-- **Linux:** `.AppImage`, `.deb`, or `.rpm`
+- **Linux:** `.AppImage`, `.deb`, or `.rpm` *(requires a modern distribution with WebKitGTK 2.52+, such as Ubuntu 24.04+, Pop!_OS 24.04+, Debian 13+, Fedora 40+, or Arch)*
 
-> **First-run OS warnings (unsigned builds):** Early releases are not yet notarized with Apple or Authenticode-signed for Windows. On Windows SmartScreen, click **More info → Run anyway**. On macOS, if Gatekeeper reports the app is damaged or from an unidentified developer, drag it to `/Applications` and run `xattr -cr "/Applications/RustWatch Desktop.app"`.
+> **First-run OS warnings (unsigned builds):** Releases are currently unsigned for Windows SmartScreen and macOS Gatekeeper. On Windows, click **More info → Run anyway**. On macOS, if Gatekeeper reports the app is from an unidentified developer or damaged, drag it to `/Applications` and run `xattr -cr "/Applications/RustWatch Desktop.app"`.
+
+Official GitHub Release builds include **signed automatic updates** out of the box (no setup required) — the app checks for new releases automatically and prompts you to restart when an update is ready.
 
 ## Features
-- **Zero-config PKCE sign-in:** Opens `rustwatch.net` in your browser, approves a scoped read-only desktop credential (`rwd_`), and stores it in your OS keychain (`keyring`). No secrets are bundled in this repository and no credentials ever enter WebView JavaScript.
-- **Individual per-tracker notifications:** Pick your active wipe and toggle Online, Offline, Rename alerts, and overlay visibility per tracker without altering shared guild settings. Defaults to Online, Offline, and Renames ON.
-- **Raid alarms even when Rust is closed:** Plays a dedicated siren directly through your OS audio device (independently of desktop Do Not Disturb), sends `Urgency::Critical` D-Bus notifications on Linux (X11 & Wayland across KDE, GNOME, and COSMIC), and provides a local **Silence on this device** button.
-- **External click-through overlay:** Frameless, transparent, resizable, always-on-top external HUD showing watched players online, server population, and an optional live player join/leave feed with configurable slots and opacity (no game injection or hooks; targets borderless-windowed mode).
+
+- **Zero-config PKCE sign-in:** Opens `rustwatch.net` in your browser to approve a scoped, revocable read-only desktop credential stored in your OS keychain (`keyring`). No credentials ever enter WebView JavaScript.
+- **Per-tracker floating HUD notifications:** Pick your active wipe and toggle Online, Offline, and Rename alerts per tracker without changing shared guild settings. Choose screen corner, Standard or Condensed layout, scale, independent Background & Text opacity, display duration, click-through mode, optional subtle alert chime, and quick Snooze / Pause controls.
+- **Raid alarm siren (even when Rust is closed):** Plays an Air Raid Horn (or your own custom `.wav`, `.mp3`, `.ogg`, or `.flac` file, with optional repeat-until-silenced) directly through your audio device independently of Do Not Disturb, with a local **Silence on This Device** button.
+- **Optional click-through HUD overlay:** Frameless, transparent, always-on-top external HUD (Wayland `wlr-layer-shell` on Linux, native click-through on Windows/macOS) showing tracked players online, server population, BM+ count, and an optional live join/leave feed with independent Background & Text opacity.
+- **Streamer Mode & conveniences:** Granular privacy toggles (hide overlay, suppress popups, mask player/tracker/alarm names, mask wipe/server info), one-click `Copy Connect`, opt-in Launch at System Startup, and full system tray controls.
 
 ## Building from Source
+
 Requires Node.js 20+, Rust (stable), and the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
 
 ```bash
@@ -26,29 +32,15 @@ npm run tauri build
 ```
 
 For development against a local RustWatch stack:
+
 ```bash
 RUSTWATCH_BASE_URL=http://localhost:5173 npm run tauri dev
 ```
 
-## Signed Auto-Updater (GitHub Releases)
-Release builds automatically enable silent background updates (checks `latest.json` on startup and every 4 hours, downloads signed updates, and performs a focus-free tray relaunch once idle) when these GitHub Actions secrets are set:
+## Bug Reports & Feedback
 
-1. Generate a Minisign keypair once on your machine (back up the private key and password safely):
-   ```bash
-   npx tauri signer generate -w ~/.tauri/rustwatch-desktop.key
-   ```
-2. Add these repository secrets in GitHub:
-   - `TAURI_SIGNING_PRIVATE_KEY`: full contents of `~/.tauri/rustwatch-desktop.key`
-   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: password you chose (if any)
-   - `TAURI_SIGNING_PUBLIC_KEY`: full contents of `~/.tauri/rustwatch-desktop.key.pub`
-
-## Releasing
-1. Bump the version consistently in `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` (and merge to `main`).
-2. Tag `main` with `vX.Y.Z` (e.g., `git tag v0.1.0 && git push origin v0.1.0`).
-3. GitHub Actions validates the version match, builds all platforms, and creates a Draft Release with `latest.json`. Inspect the assets and publish the release.
-
-## Mirror & Bug Reports
-This GitHub repository is a read-only mirror of `main` used for public source inspection and prebuilt releases. Bug reports and feedback are welcome in [GitHub Issues](https://github.com/rustwatch-net/rustwatch-desktop/issues); pull requests are not accepted on this mirror.
+Bug reports and feature requests are welcome in [GitHub Issues](https://github.com/rustwatch-net/rustwatch-desktop/issues).
 
 ## License
+
 Copyright (c) 2026 RustWatch. Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0-only)](./LICENSE).
