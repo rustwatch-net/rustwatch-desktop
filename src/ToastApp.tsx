@@ -18,7 +18,7 @@ const EMPTY_SNAPSHOT: DesktopToastSnapshot = {
     scale: 1,
     corner: 'bottom_right',
     opacity: 0.95,
-    clickThrough: false,
+    clickThrough: true,
 };
 
 function normalizeSnapshot(raw: DesktopToastSnapshot | DesktopToast[] | null): DesktopToastSnapshot {
@@ -30,7 +30,7 @@ function normalizeSnapshot(raw: DesktopToastSnapshot | DesktopToast[] | null): D
             scale: 1,
             corner: 'bottom_right',
             opacity: 0.95,
-            clickThrough: false,
+            clickThrough: true,
         };
     }
     const corner: ToastCorner =

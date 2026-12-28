@@ -352,7 +352,7 @@ pub struct PersistedConfig {
     #[serde(default = "default_toast_opacity")]
     pub toast_opacity: f32,
     /// Pass mouse clicks through non-critical HUD notifications to the game below.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub toast_click_through: bool,
     /// Set right before a silent auto-update relaunch so the settings window stays hidden.
     #[serde(default)]
@@ -400,7 +400,7 @@ impl Default for PersistedConfig {
             toast_scale: default_toast_scale(),
             toast_corner: ToastCorner::default(),
             toast_opacity: default_toast_opacity(),
-            toast_click_through: false,
+            toast_click_through: true,
             start_hidden_once: false,
         }
     }

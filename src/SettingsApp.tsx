@@ -144,7 +144,7 @@ export function SettingsApp() {
     const toastScale = state.toastScale ?? 1;
     const toastCorner: ToastCorner = state.toastCorner ?? 'bottom_right';
     const toastOpacity = state.toastOpacity ?? 0.95;
-    const toastClickThrough = state.toastClickThrough ?? false;
+    const toastClickThrough = state.toastClickThrough ?? true;
     const updateToastAppearance = (patch: {
         condensed?: boolean;
         scale?: number;
