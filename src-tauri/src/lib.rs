@@ -13,8 +13,8 @@ use reqwest::Client;
 use serde::Deserialize;
 use state::{
     compute_unique_online_count, ActiveAlarmBanner, ConnectionStatus, DesktopAppState,
-    DesktopFeedEvent, DesktopToast, DesktopTracker, DesktopWipe, MonitorInfo, PersistedConfig,
-    RaidAlarmSound, ToastKind, TrackerAlertPrefs,
+    DesktopFeedEvent, DesktopToast, DesktopTracker, DesktopUpdateState, DesktopWipe, MonitorInfo,
+    PersistedConfig, RaidAlarmSound, ToastKind, TrackerAlertPrefs, UpdateStatus,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,6 +25,8 @@ use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
+
+pub struct UpdateMenuItem(pub MenuItem<tauri::Wry>);
 
 pub struct CoreInner {
     pub credential: Option<String>,
@@ -44,6 +46,7 @@ pub struct CoreInner {
     pub monitors: Vec<MonitorInfo>,
     pub toasts: Vec<DesktopToast>,
     pub pending_auth_url: Option<String>,
+    pub update: DesktopUpdateState,
     pub config: PersistedConfig,
     stream_cancel: Option<tokio::sync::watch::Sender<bool>>,
     sign_in_cancel: Option<tokio::sync::watch::Sender<bool>>,
@@ -96,6 +99,7 @@ impl SharedCore {
                 monitors: Vec::new(),
                 toasts: Vec::new(),
                 pending_auth_url: None,
+                update: DesktopUpdateState::initial(updater::updater_enabled()),
                 config,
                 stream_cancel: None,
                 sign_in_cancel: None,
@@ -186,6 +190,7 @@ impl SharedCore {
             recent_feed: inner.recent_feed.clone(),
             active_raid_banner: inner.active_raid_banner.clone(),
             siren_playing: self.siren.is_playing(),
+            update: inner.update.clone(),
         }
     }
 
@@ -216,7 +221,13 @@ impl SharedCore {
         }
 
         let id = self.next_toast_id.fetch_add(1, Ordering::AcqRel) + 1;
-        let duration_ms: u64 = if critical { 0 } else { 6500 };
+        let duration_ms: u64 = if critical {
+            0
+        } else if kind == ToastKind::Update {
+            15_000
+        } else {
+            6500
+        };
         let toast = DesktopToast {
             id,
             kind,
@@ -240,9 +251,14 @@ impl SharedCore {
             inner.toasts.clone()
         };
 
-        let has_critical = snapshot.iter().any(|t| t.critical);
-        position_toast_window(app, preferred_monitor_id.as_deref(), snapshot.len(), has_critical);
+        let action_rows = snapshot
+            .iter()
+            .filter(|t| t.critical || t.kind == ToastKind::Update)
+            .count();
+        position_toast_window(app, preferred_monitor_id.as_deref(), snapshot.len(), action_rows);
         if let Some(win) = app.get_webview_window("toasts") {
+            let _ = win.set_always_on_top(true);
+            let _ = win.set_visible_on_all_workspaces(true);
             let _ = win.show();
         }
         let _ = app.emit("toasts_updated", snapshot);
@@ -277,8 +293,11 @@ impl SharedCore {
                 let _ = win.hide();
             }
         } else {
-            let has_critical = snapshot.iter().any(|t| t.critical);
-            position_toast_window(app, preferred_monitor_id.as_deref(), snapshot.len(), has_critical);
+            let action_rows = snapshot
+                .iter()
+                .filter(|t| t.critical || t.kind == ToastKind::Update)
+                .count();
+            position_toast_window(app, preferred_monitor_id.as_deref(), snapshot.len(), action_rows);
         }
     }
 
@@ -302,7 +321,11 @@ impl SharedCore {
                 let _ = win.hide();
             }
         } else {
-            position_toast_window(app, preferred_monitor_id.as_deref(), snapshot.len(), false);
+            let action_rows = snapshot
+                .iter()
+                .filter(|t| t.critical || t.kind == ToastKind::Update)
+                .count();
+            position_toast_window(app, preferred_monitor_id.as_deref(), snapshot.len(), action_rows);
         }
     }
 
@@ -489,14 +512,14 @@ fn position_toast_window(
     app: &AppHandle,
     preferred_monitor_id: Option<&str>,
     toast_count: usize,
-    has_critical: bool,
+    action_rows: usize,
 ) {
     let Some(win) = app.get_webview_window("toasts") else {
         return;
     };
     let count = toast_count.clamp(1, 4) as f64;
     let logical_w = 360.0_f64;
-    let logical_h = count * 98.0 + if has_critical { 34.0 } else { 0.0 } + 16.0;
+    let logical_h = count * 98.0 + (action_rows as f64) * 34.0 + 16.0;
     let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
         logical_w, logical_h,
     )));
@@ -609,6 +632,8 @@ fn sync_overlay_window(app: &AppHandle, visible: bool, locked: bool) {
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.set_resizable(!locked);
         if visible {
+            let _ = overlay.set_always_on_top(true);
+            let _ = overlay.set_visible_on_all_workspaces(true);
             let _ = overlay.show();
             // On Linux GTK3/tao, `set_ignore_cursor_events(true)` panics if called
             // before the GdkWindow is realized; defer briefly until after `show()`.
@@ -616,6 +641,8 @@ fn sync_overlay_window(app: &AppHandle, visible: bool, locked: bool) {
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(120)).await;
                 if overlay_clone.is_visible().unwrap_or(false) {
+                    let _ = overlay_clone.set_always_on_top(true);
+                    let _ = overlay_clone.set_visible_on_all_workspaces(true);
                     let _ = overlay_clone.set_ignore_cursor_events(locked);
                 }
             });
@@ -1107,6 +1134,21 @@ fn open_rustwatch_web(app: AppHandle) -> Result<(), String> {
     open_external_url(&app, base_url())
 }
 
+#[tauri::command]
+async fn check_for_updates(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
+    updater::check_for_updates_manual(app, Arc::clone(core.inner())).await;
+}
+
+#[tauri::command]
+fn restart_to_update(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<(), String> {
+    updater::restart_to_update(&app, core.inner())
+}
+
+#[tauri::command]
+fn dismiss_update_error(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
+    updater::dismiss_update_error(&app, core.inner());
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let core = Arc::new(SharedCore::new());
@@ -1123,6 +1165,7 @@ pub fn run() {
             }
         }))
         .manage(core)
+        .manage(updater::PendingUpdateStore::default())
         .invoke_handler(tauri::generate_handler![
             get_state,
             sign_in,
@@ -1148,6 +1191,9 @@ pub fn run() {
             refresh_monitors,
             set_overlay_monitor,
             open_rustwatch_web,
+            check_for_updates,
+            restart_to_update,
+            dismiss_update_error,
         ])
         .on_window_event(|window, event| {
             // Closing the settings window hides to the system tray so raid alarms
@@ -1223,10 +1269,25 @@ pub fn run() {
             app.manage(pause_item.clone());
             let overlay_item = MenuItem::with_id(app, "toggle_overlay", "Toggle Overlay", true, None::<&str>)?;
             let web_item = MenuItem::with_id(app, "open_web", "Open RustWatch", true, None::<&str>)?;
+            let update_item = MenuItem::with_id(
+                app,
+                "update_action",
+                "Check for Updates",
+                updater::updater_enabled(),
+                None::<&str>,
+            )?;
+            app.manage(UpdateMenuItem(update_item.clone()));
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
-                &[&show_item, &pause_item, &overlay_item, &web_item, &quit_item],
+                &[
+                    &show_item,
+                    &pause_item,
+                    &overlay_item,
+                    &web_item,
+                    &update_item,
+                    &quit_item,
+                ],
             )?;
 
             let mut tray_builder = TrayIconBuilder::with_id("rustwatch-tray")
@@ -1267,6 +1328,23 @@ pub fn run() {
                     }
                     "open_web" => {
                         let _ = open_external_url(app, base_url());
+                    }
+                    "update_action" => {
+                        let core = app.state::<Arc<SharedCore>>();
+                        if core.lock_inner().update.status == UpdateStatus::ReadyToRestart {
+                            let _ = updater::restart_to_update(app, core.inner());
+                        } else {
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.unminimize();
+                                let _ = win.set_focus();
+                            }
+                            let app_clone = app.clone();
+                            let core_clone = Arc::clone(core.inner());
+                            tauri::async_runtime::spawn(async move {
+                                updater::check_for_updates_manual(app_clone, core_clone).await;
+                            });
+                        }
                     }
                     "quit" => {
                         let core = app.state::<Arc<SharedCore>>();

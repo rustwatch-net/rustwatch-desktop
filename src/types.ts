@@ -68,7 +68,27 @@ export interface DesktopFeedEvent {
     bmPremium: boolean;
 }
 
-export type ToastKind = 'online' | 'offline' | 'rename' | 'raid_alarm' | 'info';
+export type ToastKind = 'online' | 'offline' | 'rename' | 'raid_alarm' | 'update' | 'info';
+
+export type UpdateStatus =
+    | 'idle'
+    | 'checking'
+    | 'downloading'
+    | 'installing'
+    | 'ready_to_restart'
+    | 'up_to_date'
+    | 'unavailable'
+    | 'error';
+
+export interface DesktopUpdateState {
+    enabled: boolean;
+    status: UpdateStatus;
+    version: string | null;
+    downloadedBytes: number;
+    totalBytes: number | null;
+    percent: number | null;
+    message: string | null;
+}
 
 export interface DesktopToast {
     id: number;
@@ -116,4 +136,5 @@ export interface DesktopAppState {
     recentFeed: DesktopFeedEvent[];
     activeRaidBanner: ActiveAlarmBanner | null;
     sirenPlaying: boolean;
+    update: DesktopUpdateState;
 }

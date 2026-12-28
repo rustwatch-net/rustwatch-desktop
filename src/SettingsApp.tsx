@@ -1,7 +1,21 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { DesktopAppState, TrackerAlertPrefs } from './types';
+import type { DesktopAppState, DesktopUpdateState, TrackerAlertPrefs } from './types';
+
+function formatMegabytes(bytes: number): string {
+    return (bytes / (1024 * 1024)).toFixed(1);
+}
+
+const DEFAULT_UPDATE_STATE: DesktopUpdateState = {
+    enabled: true,
+    status: 'idle',
+    version: null,
+    downloadedBytes: 0,
+    totalBytes: null,
+    percent: null,
+    message: null,
+};
 
 const DEFAULT_PREFS: TrackerAlertPrefs = {
     notifyOnline: true,
@@ -92,6 +106,11 @@ export function SettingsApp() {
 
     const activeTrackers = state.trackers.filter((t) => t.isActive);
     const useCustomToasts = state.useCustomToasts ?? true;
+    const update = state.update ?? DEFAULT_UPDATE_STATE;
+    const updateBusy =
+        update.status === 'checking' ||
+        update.status === 'downloading' ||
+        update.status === 'installing';
 
     return (
         <div className="app-shell">
@@ -108,11 +127,158 @@ export function SettingsApp() {
                         </span>
                     </div>
                 </div>
-                <span className={`rw-status-pill rw-status-${state.connectionStatus}`}>
-                    <span className={`dot dot-${state.connectionStatus}`} />
-                    {STATUS_LABELS[state.connectionStatus]}
-                </span>
+                <div className="rw-masthead-right">
+                    <span className={`rw-status-pill rw-status-${state.connectionStatus}`}>
+                        <span className={`dot dot-${state.connectionStatus}`} />
+                        {STATUS_LABELS[state.connectionStatus]}
+                    </span>
+                    {update.status !== 'downloading' &&
+                        update.status !== 'installing' &&
+                        update.status !== 'ready_to_restart' && (
+                            <button
+                                type="button"
+                                className={
+                                    update.status === 'up_to_date'
+                                        ? 'rw-update-trigger rw-update-trigger-ok'
+                                        : 'rw-update-trigger'
+                                }
+                                disabled={!update.enabled || updateBusy}
+                                title={
+                                    !update.enabled
+                                        ? 'Auto-updates are only enabled in official GitHub Release builds'
+                                        : update.status === 'up_to_date'
+                                          ? 'You are on the latest release (click to check again)'
+                                          : 'Check GitHub Releases for a newer version'
+                                }
+                                onClick={() => void invoke('check_for_updates')}
+                            >
+                                {update.status === 'checking'
+                                    ? 'Checking...'
+                                    : update.status === 'up_to_date'
+                                      ? 'Up to Date'
+                                      : 'Check for Updates'}
+                            </button>
+                        )}
+                </div>
             </header>
+
+            {update.status === 'downloading' && (
+                <div className="rw-callout rw-callout-info rw-update-banner" role="status">
+                    <div className="row">
+                        <div className="rw-update-title">
+                            <span className="dot dot-info-pulse" />
+                            <strong>Downloading Update</strong>
+                            {update.version && (
+                                <span className="rw-update-version">{`v${update.version}`}</span>
+                            )}
+                        </div>
+                        <span className="rw-update-pct tabular">
+                            {update.percent !== null ? `${update.percent}%` : '—'}
+                        </span>
+                    </div>
+                    <div
+                        className="rw-progress-track"
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={update.percent ?? undefined}
+                    >
+                        <div
+                            className={
+                                update.percent !== null
+                                    ? 'rw-progress-fill'
+                                    : 'rw-progress-fill rw-progress-indeterminate'
+                            }
+                            style={update.percent !== null ? { width: `${update.percent}%` } : undefined}
+                        />
+                    </div>
+                    <span className="muted">
+                        {update.totalBytes
+                            ? (
+                                <>
+                                    <span className="rw-update-bytes tabular">
+                                        {`${formatMegabytes(update.downloadedBytes)} / ${formatMegabytes(update.totalBytes)} MB`}
+                                    </span>
+                                    {' · RustWatch stays live while downloading.'}
+                                </>
+                            )
+                            : 'Downloading signed release package...'}
+                    </span>
+                </div>
+            )}
+
+            {update.status === 'installing' && (
+                <div className="rw-callout rw-callout-info rw-update-banner" role="status">
+                    <div className="row">
+                        <div className="rw-update-title">
+                            <span className="dot dot-info-pulse" />
+                            <strong>Installing Update</strong>
+                            {update.version && (
+                                <span className="rw-update-version">{`v${update.version}`}</span>
+                            )}
+                        </div>
+                        <span className="rw-update-pct tabular">100%</span>
+                    </div>
+                    <div className="rw-progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={100}>
+                        <div className="rw-progress-fill rw-progress-indeterminate" />
+                    </div>
+                    <span className="muted">Verifying signature and staging the new build...</span>
+                </div>
+            )}
+
+            {update.status === 'ready_to_restart' && (
+                <div className="rw-callout rw-callout-success rw-update-banner" role="status">
+                    <div className="row">
+                        <div className="rw-update-title">
+                            <span className="dot dot-connected" />
+                            <strong>Update Ready</strong>
+                            {update.version && (
+                                <span className="rw-update-version">{`v${update.version}`}</span>
+                            )}
+                        </div>
+                        <button
+                            type="button"
+                            className="btn btn-primary btn-compact"
+                            disabled={busy}
+                            onClick={() => void runAction(() => invoke('restart_to_update'))}
+                        >
+                            Restart Now
+                        </button>
+                    </div>
+                    <span className="muted">
+                        Restart RustWatch Desktop to apply the new version.
+                    </span>
+                </div>
+            )}
+
+            {update.status === 'error' && update.message && (
+                <div className="rw-callout rw-callout-danger rw-update-banner" role="alert">
+                    <div className="row">
+                        <div className="rw-update-title">
+                            <span className="dot dot-danger" />
+                            <strong>Update Failed</strong>
+                        </div>
+                        <div className="rw-update-actions">
+                            <button
+                                type="button"
+                                className="btn btn-compact"
+                                onClick={() => void invoke('check_for_updates')}
+                            >
+                                Retry
+                            </button>
+                            <button
+                                type="button"
+                                className="rw-toast-close"
+                                aria-label="Dismiss update error"
+                                onClick={() => void invoke('dismiss_update_error')}
+                            >
+                                ×
+                            </button>
+                        </div>
+                    </div>
+                    <span className="muted">{update.message}</span>
+                </div>
+            )}
 
             {error && (
                 <div className="rw-callout rw-callout-danger" role="alert">

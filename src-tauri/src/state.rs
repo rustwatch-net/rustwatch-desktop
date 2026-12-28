@@ -50,7 +50,52 @@ pub enum ToastKind {
     Offline,
     Rename,
     RaidAlarm,
+    Update,
     Info,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    Downloading,
+    Installing,
+    ReadyToRestart,
+    UpToDate,
+    Unavailable,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopUpdateState {
+    pub enabled: bool,
+    pub status: UpdateStatus,
+    pub version: Option<String>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: Option<u8>,
+    pub message: Option<String>,
+}
+
+impl DesktopUpdateState {
+    pub fn initial(enabled: bool) -> Self {
+        Self {
+            enabled,
+            status: if enabled {
+                UpdateStatus::Idle
+            } else {
+                UpdateStatus::Unavailable
+            },
+            version: None,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: None,
+            message: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -377,6 +422,7 @@ pub struct DesktopAppState {
     pub recent_feed: Vec<DesktopFeedEvent>,
     pub active_raid_banner: Option<ActiveAlarmBanner>,
     pub siren_playing: bool,
+    pub update: DesktopUpdateState,
 }
 
 /// Deduplicated unique online count across active, overlay-visible trackers.

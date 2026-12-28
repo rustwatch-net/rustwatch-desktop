@@ -8,6 +8,7 @@ const KIND_LABELS: Record<ToastKind, string> = {
     offline: 'OFFLINE',
     rename: 'RENAMED',
     raid_alarm: 'RAID ALARM',
+    update: 'UPDATE READY',
     info: 'NOTICE',
 };
 
@@ -78,6 +79,17 @@ export function ToastApp() {
                                     onClick={() => void invoke('silence_raid_alarm')}
                                 >
                                     Silence on This Device
+                                </button>
+                            </div>
+                        )}
+                        {toast.kind === 'update' && (
+                            <div className="rw-toast-actions">
+                                <button
+                                    type="button"
+                                    className="btn btn-primary btn-compact"
+                                    onClick={() => void invoke('restart_to_update')}
+                                >
+                                    Restart Now
                                 </button>
                             </div>
                         )}
