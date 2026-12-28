@@ -1032,12 +1032,13 @@ body.toast-body #root {
 }
 
 .overlay-unlock-strip {
+    margin-top: auto;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: calc(2px * var(--overlay-scale, 1)) calc(8px * var(--overlay-scale, 1));
+    padding: calc(2px * var(--overlay-scale, 1)) calc(20px * var(--overlay-scale, 1));
     background: color-mix(in srgb, var(--warning) 18%, rgba(8, 8, 8, 0.92));
-    border-bottom: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+    border-top: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
     font-family: var(--font-label);
     font-size: calc(10px * var(--overlay-scale, 1));
     font-weight: 600;

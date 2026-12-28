@@ -162,11 +162,6 @@ export function OverlayApp() {
                 }
             }}
         >
-            {!state.overlayLocked && (
-                <div className="overlay-unlock-strip">
-                    <span>Unlocked · Drag Anywhere</span>
-                </div>
-            )}
             {!showAny && (
                 <div className="overlay-header">
                     <span className="overlay-header-left">
@@ -238,28 +233,33 @@ export function OverlayApp() {
                 </div>
             )}
             {!state.overlayLocked && (
-                <div
-                    className="overlay-resize-grip"
-                    title="Drag to resize"
-                    onPointerDown={(e) => {
-                        e.stopPropagation();
-                        if (e.button !== 0) return;
-                        if (state.overlayLayerShell) {
-                            dragRef.current = {
-                                mode: 'resize',
-                                pointerId: e.pointerId,
-                                startX: e.clientX,
-                                startY: e.clientY,
-                                lastX: e.clientX,
-                                lastY: e.clientY,
-                                inFlight: false,
-                            };
-                            e.currentTarget.setPointerCapture(e.pointerId);
-                        } else {
-                            void getCurrentWindow().startResizeDragging('SouthEast');
-                        }
-                    }}
-                />
+                <>
+                    <div className="overlay-unlock-strip">
+                        <span>Unlocked · Drag Anywhere</span>
+                    </div>
+                    <div
+                        className="overlay-resize-grip"
+                        title="Drag to resize"
+                        onPointerDown={(e) => {
+                            e.stopPropagation();
+                            if (e.button !== 0) return;
+                            if (state.overlayLayerShell) {
+                                dragRef.current = {
+                                    mode: 'resize',
+                                    pointerId: e.pointerId,
+                                    startX: e.clientX,
+                                    startY: e.clientY,
+                                    lastX: e.clientX,
+                                    lastY: e.clientY,
+                                    inFlight: false,
+                                };
+                                e.currentTarget.setPointerCapture(e.pointerId);
+                            } else {
+                                void getCurrentWindow().startResizeDragging('SouthEast');
+                            }
+                        }}
+                    />
+                </>
             )}
         </div>
     );
