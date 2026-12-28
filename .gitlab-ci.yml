@@ -61,7 +61,7 @@ build-linux:
         curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
       fi
     - node --version && npm --version && rustc --version && cargo --version
-    - dpkg-query -W -f='WebKitGTK: ${Package} ${Version}\n' libwebkit2gtk-4.1-0
+    - "dpkg-query -W -f='WebKitGTK: ${Package} ${Version}\n' libwebkit2gtk-4.1-0"
     - npm ci
   script:
     - export PATH="$CI_PROJECT_DIR/.cache/node-v${NODE_VERSION}-linux-x64/bin:$CARGO_HOME/bin:$PATH"
