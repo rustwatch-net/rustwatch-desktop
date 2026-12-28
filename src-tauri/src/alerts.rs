@@ -242,11 +242,28 @@ impl SirenController {
     }
 }
 
-/// Send a native desktop notification.
+#[cfg(target_os = "linux")]
+fn cached_icon_path() -> Option<&'static str> {
+    use std::sync::OnceLock;
+    static ICON_PATH: OnceLock<Option<String>> = OnceLock::new();
+    ICON_PATH
+        .get_or_init(|| {
+            let dir = dirs::cache_dir()?.join("rustwatch-desktop");
+            std::fs::create_dir_all(&dir).ok()?;
+            let path = dir.join("icon-128.png");
+            if !path.exists() {
+                std::fs::write(&path, include_bytes!("../icons/128x128.png")).ok()?;
+            }
+            path.to_str().map(|s| s.to_string())
+        })
+        .as_deref()
+}
+
+/// Send a native OS desktop notification (used when custom HUD toasts are disabled).
 /// On Linux (X11 and Wayland across KDE, GNOME, COSMIC), talks directly to
-/// `org.freedesktop.Notifications` via `notify-rust` so `critical = true`
-/// sets `Urgency::Critical` for raid alarms.
-pub fn send_notification(app: &AppHandle, title: &str, body: &str, critical: bool) {
+/// `org.freedesktop.Notifications` via `notify-rust` with the bundled app icon,
+/// desktop entry hint, and `Urgency::Critical` for raid alarms.
+pub fn send_native_notification(app: &AppHandle, title: &str, body: &str, critical: bool) {
     #[cfg(target_os = "linux")]
     {
         let _ = app;
@@ -260,7 +277,13 @@ pub fn send_notification(app: &AppHandle, title: &str, body: &str, critical: boo
             .appname("RustWatch Desktop")
             .summary(title)
             .body(body)
-            .urgency(urgency);
+            .urgency(urgency)
+            .hint(notify_rust::Hint::DesktopEntry(
+                "rustwatch-desktop".to_string(),
+            ));
+        if let Some(icon_path) = cached_icon_path() {
+            notif.icon(icon_path);
+        }
         if critical {
             notif.timeout(notify_rust::Timeout::Never);
         }

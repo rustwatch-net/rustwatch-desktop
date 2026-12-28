@@ -63,6 +63,18 @@ export interface DesktopFeedEvent {
     bmPremium: boolean;
 }
 
+export type ToastKind = 'online' | 'offline' | 'rename' | 'raid_alarm' | 'info';
+
+export interface DesktopToast {
+    id: number;
+    kind: ToastKind;
+    title: string;
+    body: string;
+    trackerName: string | null;
+    critical: boolean;
+    durationMs: number;
+}
+
 export interface DesktopAppState {
     signedIn: boolean;
     connectionStatus: 'signed_out' | 'connecting' | 'connected' | 'reconnecting' | 'degraded';
@@ -90,6 +102,7 @@ export interface DesktopAppState {
     overlayMonitorId: string | null;
     monitors: MonitorInfo[];
     notificationsPaused: boolean;
+    useCustomToasts: boolean;
     uniqueOnlineCount: number | null;
     serverPlayers: number | null;
     serverMaxPlayers: number | null;

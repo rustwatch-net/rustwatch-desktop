@@ -43,6 +43,28 @@ pub enum FeedEventType {
     Leave,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToastKind {
+    Online,
+    Offline,
+    Rename,
+    RaidAlarm,
+    Info,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopToast {
+    pub id: u64,
+    pub kind: ToastKind,
+    pub title: String,
+    pub body: String,
+    pub tracker_name: Option<String>,
+    pub critical: bool,
+    pub duration_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopWipe {
@@ -219,6 +241,9 @@ pub struct PersistedConfig {
     /// Quickly mute tracker online/offline/rename notifications on this device.
     #[serde(default)]
     pub notifications_paused: bool,
+    /// Use RustWatch-themed floating HUD toast popups instead of native OS notifications.
+    #[serde(default = "default_true")]
+    pub use_custom_toasts: bool,
     /// Set right before a silent auto-update relaunch so the settings window stays hidden.
     #[serde(default)]
     pub start_hidden_once: bool,
@@ -249,6 +274,7 @@ impl Default for PersistedConfig {
             overlay_height: None,
             seen_incidents: HashMap::new(),
             notifications_paused: false,
+            use_custom_toasts: true,
             start_hidden_once: false,
         }
     }
@@ -342,6 +368,7 @@ pub struct DesktopAppState {
     pub overlay_monitor_id: Option<String>,
     pub monitors: Vec<MonitorInfo>,
     pub notifications_paused: bool,
+    pub use_custom_toasts: bool,
     pub unique_online_count: Option<usize>,
     pub server_players: Option<u32>,
     pub server_max_players: Option<u32>,

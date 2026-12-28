@@ -1,6 +1,6 @@
 {
   "name": "rustwatch-desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",
@@ -12,6 +12,10 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@fontsource/barlow-semi-condensed": "^6.0.1",
+    "@fontsource/fira-code": "^6.0.0",
+    "@fontsource/mukta": "^6.0.0",
+    "@fontsource/orbitron": "^6.0.0",
     "@tauri-apps/api": "^2.5.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

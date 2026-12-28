@@ -113,7 +113,7 @@ export function OverlayApp() {
             {showHeader && (
                 <div className="overlay-header">
                     <span className="overlay-header-left">
-                        <span className={`dot dot-${state.connectionStatus}`} />
+                        <span className={alarm ? 'dot dot-danger-pulse' : `dot dot-${state.connectionStatus}`} />
                         {(alarm || showTracked) ? (
                             <span className="tabular">{headerLabel}</span>
                         ) : state.connectionStatus === 'reconnecting' ? (

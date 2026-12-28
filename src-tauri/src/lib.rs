@@ -4,7 +4,7 @@ mod state;
 mod stream;
 mod updater;
 
-use alerts::{send_notification, SirenController};
+use alerts::{send_native_notification, SirenController};
 use auth::{
     base_url, clear_saved_credential_async, load_saved_credential, refresh_access_token,
     run_pkce_sign_in, save_credential_async, sign_out_remote, AccessToken, RefreshError,
@@ -13,8 +13,8 @@ use reqwest::Client;
 use serde::Deserialize;
 use state::{
     compute_unique_online_count, ActiveAlarmBanner, ConnectionStatus, DesktopAppState,
-    DesktopFeedEvent, DesktopTracker, DesktopWipe, MonitorInfo, PersistedConfig, RaidAlarmSound,
-    TrackerAlertPrefs,
+    DesktopFeedEvent, DesktopToast, DesktopTracker, DesktopWipe, MonitorInfo, PersistedConfig,
+    RaidAlarmSound, ToastKind, TrackerAlertPrefs,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,6 +42,7 @@ pub struct CoreInner {
     pub recent_feed: Vec<DesktopFeedEvent>,
     pub active_raid_banner: Option<ActiveAlarmBanner>,
     pub monitors: Vec<MonitorInfo>,
+    pub toasts: Vec<DesktopToast>,
     pub config: PersistedConfig,
     stream_cancel: Option<tokio::sync::watch::Sender<bool>>,
 }
@@ -52,6 +53,7 @@ pub struct SharedCore {
     pub inner: Mutex<CoreInner>,
     save_lock: Mutex<()>,
     geometry_save_gen: AtomicU64,
+    next_toast_id: AtomicU64,
 }
 
 impl SharedCore {
@@ -69,6 +71,7 @@ impl SharedCore {
             siren: SirenController::default(),
             save_lock: Mutex::new(()),
             geometry_save_gen: AtomicU64::new(0),
+            next_toast_id: AtomicU64::new(0),
             inner: Mutex::new(CoreInner {
                 credential: saved,
                 access_token: None,
@@ -89,6 +92,7 @@ impl SharedCore {
                 recent_feed: Vec::new(),
                 active_raid_banner: None,
                 monitors: Vec::new(),
+                toasts: Vec::new(),
                 config,
                 stream_cancel: None,
             }),
@@ -169,6 +173,7 @@ impl SharedCore {
             overlay_monitor_id: inner.config.overlay_monitor_id.clone(),
             monitors: inner.monitors.clone(),
             notifications_paused: inner.config.notifications_paused,
+            use_custom_toasts: inner.config.use_custom_toasts,
             unique_online_count,
             server_players: inner.server_players,
             server_max_players: inner.server_max_players,
@@ -182,6 +187,130 @@ impl SharedCore {
     pub fn emit_state(&self, app: &AppHandle) {
         let snap = self.snapshot();
         let _ = app.emit("state_updated", snap);
+    }
+
+    pub fn notify(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        kind: ToastKind,
+        title: &str,
+        body: &str,
+        tracker_name: Option<String>,
+        critical: bool,
+    ) {
+        let (use_custom, preferred_monitor_id) = {
+            let inner = self.lock_inner();
+            (
+                inner.config.use_custom_toasts,
+                inner.config.overlay_monitor_id.clone(),
+            )
+        };
+        if !use_custom {
+            send_native_notification(app, title, body, critical);
+            return;
+        }
+
+        let id = self.next_toast_id.fetch_add(1, Ordering::AcqRel) + 1;
+        let duration_ms: u64 = if critical { 0 } else { 6500 };
+        let toast = DesktopToast {
+            id,
+            kind,
+            title: title.to_string(),
+            body: body.to_string(),
+            tracker_name,
+            critical,
+            duration_ms,
+        };
+
+        let snapshot = {
+            let mut inner = self.lock_inner();
+            inner.toasts.push(toast);
+            while inner.toasts.len() > 4 {
+                if let Some(pos) = inner.toasts.iter().position(|t| !t.critical) {
+                    inner.toasts.remove(pos);
+                } else {
+                    inner.toasts.remove(0);
+                }
+            }
+            inner.toasts.clone()
+        };
+
+        let has_critical = snapshot.iter().any(|t| t.critical);
+        position_toast_window(app, preferred_monitor_id.as_deref(), snapshot.len(), has_critical);
+        if let Some(win) = app.get_webview_window("toasts") {
+            let _ = win.show();
+        }
+        let _ = app.emit("toasts_updated", snapshot);
+
+        if duration_ms > 0 {
+            let core = Arc::clone(self);
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(duration_ms + 600)).await;
+                core.dismiss_toast_by_id(&app_clone, id);
+            });
+        }
+    }
+
+    pub fn dismiss_toast_by_id(&self, app: &AppHandle, toast_id: u64) {
+        let (changed, snapshot, preferred_monitor_id) = {
+            let mut inner = self.lock_inner();
+            let before = inner.toasts.len();
+            inner.toasts.retain(|t| t.id != toast_id);
+            (
+                inner.toasts.len() != before,
+                inner.toasts.clone(),
+                inner.config.overlay_monitor_id.clone(),
+            )
+        };
+        if !changed {
+            return;
+        }
+        let _ = app.emit("toasts_updated", &snapshot);
+        if snapshot.is_empty() {
+            if let Some(win) = app.get_webview_window("toasts") {
+                let _ = win.hide();
+            }
+        } else {
+            let has_critical = snapshot.iter().any(|t| t.critical);
+            position_toast_window(app, preferred_monitor_id.as_deref(), snapshot.len(), has_critical);
+        }
+    }
+
+    pub fn clear_critical_toasts(&self, app: &AppHandle) {
+        let (changed, snapshot, preferred_monitor_id) = {
+            let mut inner = self.lock_inner();
+            let before = inner.toasts.len();
+            inner.toasts.retain(|t| !t.critical);
+            (
+                inner.toasts.len() != before,
+                inner.toasts.clone(),
+                inner.config.overlay_monitor_id.clone(),
+            )
+        };
+        if !changed {
+            return;
+        }
+        let _ = app.emit("toasts_updated", &snapshot);
+        if snapshot.is_empty() {
+            if let Some(win) = app.get_webview_window("toasts") {
+                let _ = win.hide();
+            }
+        } else {
+            position_toast_window(app, preferred_monitor_id.as_deref(), snapshot.len(), false);
+        }
+    }
+
+    pub fn clear_all_toasts(&self, app: &AppHandle) {
+        {
+            let mut inner = self.lock_inner();
+            inner.toasts.clear();
+        }
+        let empty: Vec<DesktopToast> = Vec::new();
+        let _ = app.emit("toasts_updated", empty);
+        if let Some(win) = app.get_webview_window("toasts") {
+            let _ = win.hide();
+        }
     }
 
     pub fn set_status(&self, app: &AppHandle, status: ConnectionStatus, message: Option<String>) {
@@ -351,6 +480,63 @@ fn apply_overlay_position(app: &AppHandle, x: i32, y: i32) {
     }
 }
 
+fn position_toast_window(
+    app: &AppHandle,
+    preferred_monitor_id: Option<&str>,
+    toast_count: usize,
+    has_critical: bool,
+) {
+    let Some(win) = app.get_webview_window("toasts") else {
+        return;
+    };
+    let count = toast_count.clamp(1, 4) as f64;
+    let logical_w = 360.0_f64;
+    let logical_h = count * 98.0 + if has_critical { 34.0 } else { 0.0 } + 16.0;
+    let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+        logical_w, logical_h,
+    )));
+
+    let monitors = app.available_monitors().unwrap_or_default();
+    let preferred_idx = preferred_monitor_id.and_then(|wanted| {
+        monitors.iter().enumerate().find_map(|(idx, m)| {
+            let raw_name = m
+                .name()
+                .cloned()
+                .unwrap_or_else(|| format!("Monitor {}", idx + 1));
+            let pos = m.position();
+            if format!("{raw_name}:{}:{}", pos.x, pos.y) == wanted {
+                Some(idx)
+            } else {
+                None
+            }
+        })
+    });
+    let chosen = preferred_idx
+        .and_then(|idx| monitors.into_iter().nth(idx))
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .or_else(|| {
+            app.available_monitors()
+                .ok()
+                .and_then(|m| m.into_iter().next())
+        });
+
+    if let Some(m) = chosen {
+        let scale = m.scale_factor();
+        let win_w = (logical_w * scale).round() as i32;
+        let win_h = (logical_h * scale).round() as i32;
+        let margin_x = (16.0 * scale).round() as i32;
+        let margin_y = (56.0 * scale).round() as i32;
+        let pos = m.position();
+        let size = m.size();
+        let x = pos.x + size.width as i32 - win_w - margin_x;
+        let y = pos.y + size.height as i32 - win_h - margin_y;
+        let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+            x.max(pos.x),
+            y.max(pos.y),
+        )));
+    }
+}
+
 fn apply_overlay_size_from_config(app: &AppHandle, config: &PersistedConfig) {
     let Some(overlay) = app.get_webview_window("overlay") else {
         return;
@@ -493,6 +679,7 @@ async fn sign_out(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<()
     if let Some(c) = cred {
         sign_out_remote(&core.http, &c).await;
     }
+    core.clear_all_toasts(&app);
     sync_overlay_window(&app, false, true);
     core.emit_state(&app);
     Ok(())
@@ -584,14 +771,55 @@ fn test_raid_alarm(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
         let inner = core.lock_inner();
         (inner.config.raid_alarm_sound, inner.config.raid_siren_volume)
     };
-    send_notification(
+    core.inner().notify(
         &app,
+        ToastKind::RaidAlarm,
         "TEST RAID ALARM",
-        "Testing RustWatch Desktop raid alarm siren and critical notification.",
+        "Testing RustWatch Desktop raid alarm siren and critical alert.",
+        None,
         true,
     );
     core.siren.play_raid_siren(sound, volume);
     core.emit_state(&app);
+}
+
+#[tauri::command]
+fn test_notification(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
+    core.inner().notify(
+        &app,
+        ToastKind::Online,
+        "Player came online",
+        "3/6 online",
+        Some("Sample Tracker".to_string()),
+        false,
+    );
+}
+
+#[tauri::command]
+fn set_notification_style(
+    app: AppHandle,
+    core: State<'_, Arc<SharedCore>>,
+    use_custom_toasts: bool,
+) {
+    {
+        let mut inner = core.lock_inner();
+        inner.config.use_custom_toasts = use_custom_toasts;
+    }
+    core.inner().persist_config();
+    if !use_custom_toasts {
+        core.clear_all_toasts(&app);
+    }
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn get_toasts(core: State<'_, Arc<SharedCore>>) -> Vec<DesktopToast> {
+    core.lock_inner().toasts.clone()
+}
+
+#[tauri::command]
+fn dismiss_toast(app: AppHandle, core: State<'_, Arc<SharedCore>>, toast_id: u64) {
+    core.dismiss_toast_by_id(&app, toast_id);
 }
 
 #[tauri::command]
@@ -601,6 +829,7 @@ fn silence_raid_alarm(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
         let mut inner = core.lock_inner();
         inner.active_raid_banner = None;
     }
+    core.clear_critical_toasts(&app);
     core.emit_state(&app);
 }
 
@@ -763,6 +992,10 @@ pub fn run() {
             set_raid_alarm_config,
             preview_raid_sound,
             test_raid_alarm,
+            test_notification,
+            set_notification_style,
+            get_toasts,
+            dismiss_toast,
             silence_raid_alarm,
             set_notifications_paused,
             set_overlay_visible,
@@ -777,7 +1010,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             // Closing the settings window hides to the system tray so raid alarms
             // and login notifications keep running in the background.
-            if window.label() == "main" {
+            if window.label() == "main" || window.label() == "toasts" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();

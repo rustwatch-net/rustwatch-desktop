@@ -1,8 +1,7 @@
-use crate::alerts::send_notification;
 use crate::auth::{base_url, clear_saved_credential_async, refresh_access_token, RefreshError};
 use crate::state::{
     ActiveAlarmBanner, ConnectionStatus, DesktopFeedEvent, DesktopServerPop, DesktopTracker,
-    MemberStatus, RaidAlarmPayload, RaidAlarmSound, TrackerAlertPrefs,
+    MemberStatus, RaidAlarmPayload, RaidAlarmSound, ToastKind, TrackerAlertPrefs,
 };
 use crate::SharedCore;
 use futures_util::StreamExt;
@@ -308,7 +307,8 @@ async fn handle_sse_event(
         }
         "tracker_upsert" => {
             if let Ok(ev) = serde_json::from_str::<TrackerUpsertEvent>(data) {
-                let mut notifications: Vec<(String, String)> = Vec::new();
+                let mut notifications: Vec<(ToastKind, String, String, Option<String>)> =
+                    Vec::new();
                 {
                     let mut inner = core.lock_inner();
                     let prefs = inner
@@ -348,8 +348,8 @@ async fn handle_sse_event(
                     }
                 }
                 core.emit_state(app);
-                for (title, body) in notifications {
-                    send_notification(app, &title, &body, false);
+                for (kind, title, body, tracker_name) in notifications {
+                    core.notify(app, kind, &title, &body, tracker_name, false);
                 }
             }
             false
@@ -484,15 +484,17 @@ async fn handle_sse_event(
 
 fn fire_raid_alarm(
     app: &AppHandle,
-    core: &SharedCore,
+    core: &Arc<SharedCore>,
     alarm: &RaidAlarmPayload,
     sound: RaidAlarmSound,
     volume: f32,
 ) {
-    send_notification(
+    core.notify(
         app,
+        ToastKind::RaidAlarm,
         &format!("RAID ALARM: {}", alarm.alarm_name),
         &format!("Smart alarm triggered ({}x).", alarm.trigger_count),
+        None,
         true,
     );
     core.siren.play_raid_siren(sound, volume);
@@ -508,7 +510,7 @@ fn collect_credible_transitions(
     prev: &HashMap<String, (MemberStatus, String)>,
     presence_known: bool,
     prefs: &TrackerAlertPrefs,
-    out: &mut Vec<(String, String)>,
+    out: &mut Vec<(ToastKind, String, String, Option<String>)>,
 ) {
     let online_str = tracker
         .online_count
@@ -526,11 +528,10 @@ fn collect_credible_transitions(
             && member.name != "Unknown player"
         {
             out.push((
-                format!("{} renamed to {}", old_name, member.name),
-                format!(
-                    "{} is now known as {} (tracker {})",
-                    old_name, member.name, tracker.name
-                ),
+                ToastKind::Rename,
+                format!("{} -> {}", old_name, member.name),
+                format!("{} renamed in {}", old_name, tracker.name),
+                Some(tracker.name.clone()),
             ));
         }
         if !presence_known {
@@ -541,22 +542,20 @@ fn collect_credible_transitions(
                 if prefs.notify_online =>
             {
                 out.push((
-                    format!("{} is now ONLINE", member.name),
-                    format!(
-                        "{}/{} from {} online",
-                        online_str, tracker.total_count, tracker.name
-                    ),
+                    ToastKind::Online,
+                    format!("{} came online", member.name),
+                    format!("{}/{} online", online_str, tracker.total_count),
+                    Some(tracker.name.clone()),
                 ));
             }
             (MemberStatus::Online, MemberStatus::Offline | MemberStatus::OnOtherServer)
                 if prefs.notify_offline =>
             {
                 out.push((
-                    format!("{} is now OFFLINE", member.name),
-                    format!(
-                        "{}/{} from {} online",
-                        online_str, tracker.total_count, tracker.name
-                    ),
+                    ToastKind::Offline,
+                    format!("{} went offline", member.name),
+                    format!("{}/{} online", online_str, tracker.total_count),
+                    Some(tracker.name.clone()),
                 ));
             }
             _ => {}

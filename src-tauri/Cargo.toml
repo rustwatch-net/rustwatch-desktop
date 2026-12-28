@@ -1,6 +1,6 @@
 [package]
 name = "rustwatch-desktop"
-version = "0.1.0"
+version = "0.2.0"
 description = "Source-available cross-platform RustWatch Desktop companion"
 license-file = "../LICENSE"
 publish = false
