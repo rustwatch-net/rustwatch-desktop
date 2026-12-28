@@ -4,6 +4,7 @@ use rand::RngCore;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::error::Error as StdError;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -134,6 +135,19 @@ fn s256_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(digest)
 }
 
+fn format_request_error(err: &reqwest::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut cur: Option<&(dyn StdError + 'static)> = err.source();
+    while let Some(src) = cur {
+        let s = src.to_string();
+        if !parts.last().is_some_and(|p| p == &s) {
+            parts.push(s);
+        }
+        cur = src.source();
+    }
+    parts.join(": ")
+}
+
 /// Runs the RFC 8252 loopback PKCE S256 sign-in flow:
 /// binds `127.0.0.1:0`, opens the user's system browser to `/desktop-auth`,
 /// waits for the single-use callback code, validates `state`, and exchanges
@@ -190,7 +204,7 @@ where
         })
         .send()
         .await
-        .map_err(|e| format!("Token exchange request failed: {e}"))?;
+        .map_err(|e| format!("Token exchange request failed: {}", format_request_error(&e)))?;
 
     if !res.status().is_success() {
         return Err(format!("Sign-in exchange refused ({})", res.status()));
@@ -297,7 +311,7 @@ pub async fn refresh_access_token(
         .json(&CredentialBody { credential })
         .send()
         .await
-        .map_err(|e| RefreshError::Transient(format!("Refresh failed: {e}")))?;
+        .map_err(|e| RefreshError::Transient(format!("Refresh failed: {}", format_request_error(&e))))?;
 
     // A 403 is a ban that may be lifted or an edge refusal, not a revoked credential.
     if res.status().as_u16() == 401 {
