@@ -1333,72 +1333,92 @@ fn set_overlay_monitor(app: AppHandle, core: State<'_, Arc<SharedCore>>, monitor
 }
 
 #[tauri::command]
-fn move_overlay_by(app: AppHandle, core: State<'_, Arc<SharedCore>>, dx: i32, dy: i32) {
+async fn move_overlay_by(
+    app: AppHandle,
+    core: State<'_, Arc<SharedCore>>,
+    dx: i32,
+    dy: i32,
+) -> Result<(), String> {
     let layer_shell = {
         let inner = core.lock_inner();
         inner.overlay_layer_shell && !inner.config.overlay_locked
     };
     if !layer_shell {
-        return;
+        return Ok(());
     }
 
     #[cfg(target_os = "linux")]
     {
         let core_clone = Arc::clone(core.inner());
         let app_clone = app.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let _ = app.run_on_main_thread(move || {
-            let Some(overlay) = app_clone.get_webview_window("overlay") else {
-                return;
-            };
-            let (preferred_monitor_id, cur_x, cur_y) = {
-                let inner = core_clone.lock_inner();
-                (
-                    inner.config.overlay_monitor_id.clone(),
-                    inner.config.overlay_x.unwrap_or(24),
-                    inner.config.overlay_y.unwrap_or(24),
-                )
-            };
-            let (win_w, win_h) = overlay
-                .outer_size()
-                .ok()
-                .zip(overlay.scale_factor().ok())
-                .map(|(sz, scale)| {
-                    let s = scale.max(1.0);
+            if let Some(overlay) = app_clone.get_webview_window("overlay") {
+                let (preferred_monitor_id, cur_x, cur_y, win_w, win_h) = {
+                    let inner = core_clone.lock_inner();
+                    let (def_w, def_h) = compute_default_overlay_logical_size(&inner.config);
+                    let ow = inner
+                        .config
+                        .overlay_width
+                        .map(|w| w as i32)
+                        .unwrap_or(def_w.round() as i32);
+                    let oh = inner
+                        .config
+                        .overlay_height
+                        .map(|h| h as i32)
+                        .unwrap_or(def_h.round() as i32);
                     (
-                        (sz.width as f64 / s).round() as i32,
-                        (sz.height as f64 / s).round() as i32,
+                        inner.config.overlay_monitor_id.clone(),
+                        inner.config.overlay_x.unwrap_or(24),
+                        inner.config.overlay_y.unwrap_or(24),
+                        ow,
+                        oh,
                     )
-                })
-                .unwrap_or((320, 180));
-            let (max_x, max_y) = wayland_layer::monitor_logical_size(preferred_monitor_id.as_deref())
-                .map(|(mw, mh)| ((mw - win_w).max(0), (mh - win_h).max(0)))
-                .unwrap_or((3840, 2160));
-            let next_x = (cur_x + dx).clamp(0, max_x);
-            let next_y = (cur_y + dy).clamp(0, max_y);
-            wayland_layer::set_overlay_margins(&overlay, next_x, next_y);
-            {
-                let mut inner = core_clone.lock_inner();
-                inner.config.overlay_x = Some(next_x);
-                inner.config.overlay_y = Some(next_y);
+                };
+                let (max_x, max_y) =
+                    wayland_layer::monitor_logical_size(preferred_monitor_id.as_deref())
+                        .map(|(mw, mh)| ((mw - win_w).max(0), (mh - win_h).max(0)))
+                        .unwrap_or((3840, 2160));
+                let next_x = (cur_x + dx).clamp(0, max_x);
+                let next_y = (cur_y + dy).clamp(0, max_y);
+                wayland_layer::set_overlay_margins(&overlay, next_x, next_y);
+                {
+                    let mut inner = core_clone.lock_inner();
+                    inner.config.overlay_x = Some(next_x);
+                    inner.config.overlay_y = Some(next_y);
+                }
+                core_clone.schedule_geometry_save();
+                core_clone.emit_state(&app_clone);
             }
-            core_clone.schedule_geometry_save();
+            let _ = tx.send(());
         });
+        let _ = rx.await;
     }
     #[cfg(not(target_os = "linux"))]
     let _ = (app, dx, dy);
+    Ok(())
 }
 
 #[tauri::command]
 fn resize_overlay_by(app: AppHandle, core: State<'_, Arc<SharedCore>>, dw: i32, dh: i32) {
-    let (layer_shell, cur_w, cur_h) = {
+    let (layer_shell, base_w, base_h) = {
         let inner = core.lock_inner();
         if !inner.overlay_layer_shell || inner.config.overlay_locked {
             return;
         }
+        let (def_w, def_h) = compute_default_overlay_logical_size(&inner.config);
         (
             inner.overlay_layer_shell,
-            inner.config.overlay_width,
-            inner.config.overlay_height,
+            inner
+                .config
+                .overlay_width
+                .map(|w| w as i32)
+                .unwrap_or(def_w.round() as i32),
+            inner
+                .config
+                .overlay_height
+                .map(|h| h as i32)
+                .unwrap_or(def_h.round() as i32),
         )
     };
     if !layer_shell {
@@ -1407,21 +1427,6 @@ fn resize_overlay_by(app: AppHandle, core: State<'_, Arc<SharedCore>>, dw: i32, 
 
     let Some(overlay) = app.get_webview_window("overlay") else {
         return;
-    };
-    let (base_w, base_h) = match (cur_w, cur_h) {
-        (Some(w), Some(h)) => (w as i32, h as i32),
-        _ => overlay
-            .outer_size()
-            .ok()
-            .zip(overlay.scale_factor().ok())
-            .map(|(sz, scale)| {
-                let s = scale.max(1.0);
-                (
-                    (sz.width as f64 / s).round() as i32,
-                    (sz.height as f64 / s).round() as i32,
-                )
-            })
-            .unwrap_or((320, 180)),
     };
     let next_w = (base_w + dw).clamp(200, 720) as u32;
     let next_h = (base_h + dh).clamp(32, 900) as u32;

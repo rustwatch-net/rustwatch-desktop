@@ -102,9 +102,7 @@ export function OverlayApp() {
             if (dx === 0 && dy === 0) return;
             drag.inFlight = true;
             void invoke('move_overlay_by', { dx, dy }).finally(() => {
-                window.requestAnimationFrame(() => {
-                    if (dragRef.current) dragRef.current.inFlight = false;
-                });
+                if (dragRef.current) dragRef.current.inFlight = false;
             });
         } else {
             const dw = Math.round(e.clientX - drag.lastX);
@@ -166,7 +164,7 @@ export function OverlayApp() {
         >
             {!state.overlayLocked && (
                 <div className="overlay-unlock-strip">
-                    <span>Unlocked · Drag to Move</span>
+                    <span>Unlocked · Drag Anywhere</span>
                 </div>
             )}
             {!showAny && (

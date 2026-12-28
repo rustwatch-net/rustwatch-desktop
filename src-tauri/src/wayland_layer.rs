@@ -266,6 +266,7 @@ pub fn set_overlay_margins(win: &WebviewWindow, left: i32, top: i32) {
             (api.set_margin)(ptr, EDGE_TOP, top.max(0));
         }
     }
+    gtk_win.queue_resize();
     gtk_win.queue_draw();
 }
 
