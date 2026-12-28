@@ -87,6 +87,13 @@ impl DesktopUpdateState {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PendingInstanceSwitch {
+    pub exec_path: String,
+    pub file_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DesktopToast {
     pub id: u64,
     pub kind: ToastKind,
@@ -115,6 +122,7 @@ pub struct DesktopToastSnapshot {
     pub scale: f32,
     pub corner: ToastCorner,
     pub opacity: f32,
+    pub text_opacity: f32,
     pub click_through: bool,
 }
 
@@ -239,7 +247,7 @@ fn default_overlay_scale() -> f32 {
 }
 
 fn default_toast_duration_secs() -> u8 {
-    6
+    3
 }
 
 fn default_toast_scale() -> f32 {
@@ -248,6 +256,10 @@ fn default_toast_scale() -> f32 {
 
 fn default_toast_opacity() -> f32 {
     0.95
+}
+
+fn default_toast_text_opacity() -> f32 {
+    1.0
 }
 
 fn default_tracker_sound_volume() -> f32 {
@@ -286,6 +298,7 @@ pub struct PersistedConfig {
     pub tracker_sound_volume: f32,
     #[serde(default)]
     pub tracker_sound_custom_path: Option<String>,
+    #[serde(default)]
     pub overlay_visible: bool,
     pub overlay_locked: bool,
     #[serde(default = "default_overlay_opacity")]
@@ -348,9 +361,12 @@ pub struct PersistedConfig {
     /// Screen corner anchor for floating HUD notifications.
     #[serde(default)]
     pub toast_corner: ToastCorner,
-    /// Opacity for floating HUD notifications (0.3..=1.0).
+    /// Background opacity for floating HUD notifications (0.0..=1.0).
     #[serde(default = "default_toast_opacity")]
     pub toast_opacity: f32,
+    /// Text opacity for floating HUD notifications (0.2..=1.0).
+    #[serde(default = "default_toast_text_opacity")]
+    pub toast_text_opacity: f32,
     /// Pass mouse clicks through non-critical HUD notifications to the game below.
     #[serde(default = "default_true")]
     pub toast_click_through: bool,
@@ -371,7 +387,7 @@ impl Default for PersistedConfig {
             tracker_sound_enabled: false,
             tracker_sound_volume: default_tracker_sound_volume(),
             tracker_sound_custom_path: None,
-            overlay_visible: true,
+            overlay_visible: false,
             overlay_locked: true,
             overlay_opacity: 0.88,
             overlay_text_opacity: 1.0,
@@ -400,6 +416,7 @@ impl Default for PersistedConfig {
             toast_scale: default_toast_scale(),
             toast_corner: ToastCorner::default(),
             toast_opacity: default_toast_opacity(),
+            toast_text_opacity: default_toast_text_opacity(),
             toast_click_through: true,
             start_hidden_once: false,
         }
@@ -488,6 +505,7 @@ pub struct DesktopAppState {
     pub tracker_sound_volume: f32,
     pub tracker_sound_custom_path: Option<String>,
     pub tracker_sound_custom_missing: bool,
+    #[serde(default)]
     pub overlay_visible: bool,
     pub overlay_locked: bool,
     pub overlay_layer_shell: bool,
@@ -517,6 +535,7 @@ pub struct DesktopAppState {
     pub toast_scale: f32,
     pub toast_corner: ToastCorner,
     pub toast_opacity: f32,
+    pub toast_text_opacity: f32,
     pub toast_click_through: bool,
     pub unique_online_count: Option<usize>,
     pub server_players: Option<u32>,
@@ -526,6 +545,7 @@ pub struct DesktopAppState {
     pub active_raid_banner: Option<ActiveAlarmBanner>,
     pub siren_playing: bool,
     pub autostart_enabled: bool,
+    pub pending_instance_switch: Option<PendingInstanceSwitch>,
     pub update: DesktopUpdateState,
 }
 

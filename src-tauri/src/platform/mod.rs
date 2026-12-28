@@ -27,8 +27,176 @@ pub struct PlatformCaps {
 }
 
 /// Process-wide environment setup run before GTK/WebKit initializes.
+/// Also handles `--wait-pid=<pid>` handoffs and records the persistent
+/// executable path for single-instance build-switch detection.
 pub fn init_process_env() {
+    wait_for_previous_pid_if_requested();
+    record_launch_handoff();
     imp::init_process_env();
+}
+
+/// Returns the canonical persistent executable path of the current process
+/// (resolving `$APPIMAGE` on Linux so AppImages report their on-disk file path).
+pub fn current_persistent_exec_path() -> Option<String> {
+    imp::current_persistent_exec_path()
+}
+
+/// Spawns `exec_path` detached with `--wait-pid=<current_pid>` in a clean
+/// environment (stripping AppImage overrides on Linux) so it can replace the
+/// currently running instance without racing on the single-instance lock.
+pub fn spawn_replacement_instance(exec_path: &str, current_pid: u32) -> Result<(), String> {
+    let p = std::path::Path::new(exec_path);
+    if !p.is_file() {
+        return Err("Opened executable no longer exists on disk.".to_string());
+    }
+    imp::spawn_replacement_instance(exec_path, current_pid)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LaunchHandoff {
+    exec_path: String,
+    #[serde(default)]
+    file_len: Option<u64>,
+    #[serde(default)]
+    mtime_ms: Option<u64>,
+    pid: u32,
+    ts_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StartupIdentity {
+    exec_path: String,
+    file_len: Option<u64>,
+    mtime_ms: Option<u64>,
+}
+
+static STARTUP_IDENTITY: std::sync::OnceLock<Option<StartupIdentity>> = std::sync::OnceLock::new();
+
+fn file_stamp(path: &str) -> (Option<u64>, Option<u64>) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (None, None);
+    };
+    let len = Some(meta.len());
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64);
+    (len, mtime)
+}
+
+fn startup_identity() -> Option<&'static StartupIdentity> {
+    STARTUP_IDENTITY
+        .get_or_init(|| {
+            let exec_path = current_persistent_exec_path()?;
+            let (file_len, mtime_ms) = file_stamp(&exec_path);
+            Some(StartupIdentity {
+                exec_path,
+                file_len,
+                mtime_ms,
+            })
+        })
+        .as_ref()
+}
+
+fn handoff_file_path() -> Option<std::path::PathBuf> {
+    dirs::cache_dir().map(|d| d.join("rustwatch-desktop").join("last-launch.json"))
+}
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn record_launch_handoff() {
+    // Capture this process's own startup file identity even on `--autostart`
+    // so later launches of an overwritten AppImage/binary are detected accurately.
+    let Some(ident) = startup_identity() else {
+        return;
+    };
+    if std::env::args().any(|a| a == "--autostart") {
+        return;
+    }
+    let Some(path) = handoff_file_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let payload = LaunchHandoff {
+        exec_path: ident.exec_path.clone(),
+        file_len: ident.file_len,
+        mtime_ms: ident.mtime_ms,
+        pid: std::process::id(),
+        ts_ms: now_epoch_ms(),
+    };
+    if let Ok(json) = serde_json::to_string(&payload) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, &json).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
+/// Inspects a recent secondary launch (from `last-launch.json` or fallback `args[0]`)
+/// and returns `Some(exec_path)` if a *different* executable (or an updated binary
+/// overwritten at the same path) was launched.
+pub fn detect_different_launched_executable(args: &[String], cwd: &str) -> Option<String> {
+    let current = startup_identity()?;
+    let my_pid = std::process::id();
+    let now = now_epoch_ms();
+
+    let handoff = handoff_file_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|raw| serde_json::from_str::<LaunchHandoff>(&raw).ok())
+        .filter(|h| h.pid != my_pid && now.saturating_sub(h.ts_ms) <= 10_000);
+
+    let (candidate_path, cand_len, cand_mtime) = if let Some(h) = handoff {
+        (h.exec_path, h.file_len, h.mtime_ms)
+    } else {
+        let raw = args.first()?.trim();
+        if raw.is_empty() || raw.contains("/.mount_") {
+            return None;
+        }
+        let p = std::path::Path::new(raw);
+        let joined = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::path::Path::new(cwd).join(p)
+        };
+        let canonical = std::fs::canonicalize(&joined).unwrap_or(joined);
+        let path_str = canonical.to_str()?.to_string();
+        let (len, mtime) = file_stamp(&path_str);
+        (path_str, len, mtime)
+    };
+
+    if !std::path::Path::new(&candidate_path).is_file() {
+        return None;
+    }
+
+    let same_path = candidate_path == current.exec_path;
+    let same_stamp = cand_len.is_some()
+        && cand_mtime.is_some()
+        && cand_len == current.file_len
+        && cand_mtime == current.mtime_ms;
+
+    if same_path && same_stamp {
+        return None;
+    }
+    Some(candidate_path)
+}
+
+fn wait_for_previous_pid_if_requested() {
+    let Some(pid) = std::env::args().find_map(|a| {
+        a.strip_prefix("--wait-pid=")
+            .and_then(|v| v.parse::<u32>().ok())
+    }) else {
+        return;
+    };
+    imp::wait_for_pid_exit(pid);
 }
 
 /// Initializes floating windows (`overlay` and `toasts`) on the main thread

@@ -72,24 +72,25 @@ fn build_air_raid_horn() -> Vec<f32> {
     out
 }
 
-/// Subtle, pleasant two-note tactical chime for tracker alerts (~0.45s).
-/// Warm E5 -> A5 bell with smooth decay and silent edges (zero click/pop).
+/// Ultra-gentle, low-register muted droplet/pulse for frequent tracker alerts (~0.40s total).
+/// Warm 310 -> 415 Hz pure fundamental (no harsh upper harmonics) with soft attack,
+/// smooth exponential decay, and silent edges so repeated alerts stay unobtrusive.
 fn build_tracker_chime() -> Vec<f32> {
     let mut out = Vec::with_capacity(SAMPLE_RATE as usize);
     push_silence(&mut out, 25);
-    let notes: [(f32, u32); 2] = [(659.25, 115), (880.0, 210)];
-    for (idx, (freq, dur_ms)) in notes.iter().enumerate() {
-        let total = (SAMPLE_RATE as usize * (*dur_ms as usize)) / 1000;
-        for i in 0..total {
-            let t = i as f32 / SR_F32;
-            let env = smooth_env(i, total, 10, 85);
-            let decay = (-6.5 * t).exp();
-            let wave = (TAU * freq * t).sin() + 0.20 * (TAU * (freq * 2.0) * t).sin() * (-10.0 * t).exp();
-            out.push((wave * 0.28 * env * decay).clamp(-0.95, 0.95));
-        }
-        if idx == 0 {
-            push_silence(&mut out, 25);
-        }
+    let total = (SAMPLE_RATE as usize * 220) / 1000;
+    let mut phase: f32 = 0.0;
+    let mut sub_phase: f32 = 0.0;
+    for i in 0..total {
+        let t = i as f32 / SR_F32;
+        let env = smooth_env(i, total, 18, 95);
+        let decay = (-13.0 * t).exp();
+        let glide = 1.0 - (-t / 0.022).exp();
+        let freq = 310.0 + 105.0 * glide;
+        phase += TAU * freq / SR_F32;
+        sub_phase += TAU * (freq * 0.5) / SR_F32;
+        let wave = 0.92 * phase.sin() + 0.08 * sub_phase.sin();
+        out.push((wave * 0.16 * env * decay).clamp(-0.95, 0.95));
     }
     push_silence(&mut out, 160);
     out

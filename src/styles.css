@@ -52,8 +52,14 @@
 }
 
 html:not(:has(body.overlay-body)):not(:has(body.toast-body)) {
-    overflow-y: scroll;
-    scrollbar-gutter: stable;
+    height: 100%;
+    overflow: hidden;
+}
+
+body:not(.overlay-body):not(.toast-body),
+body:not(.overlay-body):not(.toast-body) #root {
+    height: 100%;
+    overflow: hidden;
 }
 
 body {
@@ -66,20 +72,22 @@ body {
     -webkit-font-smoothing: antialiased;
 }
 
-/* Custom subtle dark scrollbar */
+/* Visible dark scrollbar */
 ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 8px;
+    height: 8px;
 }
 ::-webkit-scrollbar-track {
-    background: transparent;
+    background: rgba(255, 255, 255, 0.05);
+    border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb {
-    background: var(--border-color);
-    border-radius: 3px;
+    background: #5c5c5c;
+    border-radius: 4px;
+    border: 1px solid rgba(0, 0, 0, 0.35);
 }
 ::-webkit-scrollbar-thumb:hover {
-    background: var(--text-muted);
+    background: #808080;
 }
 
 html:has(body.overlay-body),
@@ -102,9 +110,10 @@ body.toast-body #root {
 .app-shell {
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    padding: 14px 16px 18px;
-    min-height: 100vh;
+    gap: 12px;
+    padding: 14px 16px 14px;
+    height: 100vh;
+    overflow: hidden;
 }
 
 .rw-masthead {
@@ -202,8 +211,8 @@ body.toast-body #root {
     letter-spacing: 0.06em;
     text-transform: uppercase;
     color: var(--text-secondary);
-    background: var(--surface-raised);
-    border: 1px solid var(--border-color);
+    background: rgba(26, 26, 26, var(--toast-bg-alpha, 0.95));
+    border: 1px solid rgba(255, 255, 255, calc(var(--toast-bg-alpha, 0.95) * 0.14));
     border-radius: 2px;
     padding: 1px 6px;
     line-height: 1.25;
@@ -321,8 +330,8 @@ body.toast-body #root {
     letter-spacing: 0;
     text-transform: none;
     color: var(--text-secondary);
-    background: var(--surface-raised);
-    border: 1px solid var(--border-color);
+    background: rgba(26, 26, 26, var(--toast-bg-alpha, 0.95));
+    border: 1px solid rgba(255, 255, 255, calc(var(--toast-bg-alpha, 0.95) * 0.14));
     border-radius: 3px;
     padding: 0 5px;
     line-height: 1.35;
@@ -860,11 +869,77 @@ body.toast-body #root {
     background: var(--warning);
 }
 
+.rw-tab-panel-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.rw-tab-panel-wrap::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 12px;
+    bottom: 0;
+    height: 52px;
+    pointer-events: none;
+    background: linear-gradient(to bottom, transparent 0%, var(--surface-deep) 92%);
+    opacity: 0;
+    transition: opacity 0.16s ease;
+    z-index: 1;
+}
+
+.rw-tab-panel-wrap.rw-can-scroll-down::after {
+    opacity: 1;
+}
+
+.rw-scroll-cue {
+    position: absolute;
+    left: 50%;
+    bottom: 6px;
+    transform: translateX(-50%);
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 10px 3px 11px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent-core) 45%, var(--border-color));
+    background: color-mix(in srgb, var(--surface-raised) 92%, var(--surface-deep));
+    color: var(--text-secondary);
+    font-family: var(--font-label);
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.65);
+    cursor: pointer;
+    transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.rw-scroll-cue:hover {
+    border-color: var(--accent-bright);
+    background: var(--surface-raised);
+    color: var(--accent-pale);
+}
+
+.rw-scroll-cue:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+}
+
 .rw-tab-panel {
     display: flex;
     flex-direction: column;
     gap: 14px;
     flex: 1;
+    min-height: 0;
+    overflow-y: scroll;
+    scrollbar-gutter: stable;
+    padding-right: 4px;
+    padding-bottom: 16px;
 }
 
 .rw-control-row {
@@ -1182,6 +1257,13 @@ body.toast-body #root {
     gap: 7px;
 }
 
+.rw-reset-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
 .check-item {
     display: inline-flex;
     align-items: center;
@@ -1455,17 +1537,35 @@ body.toast-body #root {
 .rw-toast {
     position: relative;
     overflow: hidden;
-    background: var(--surface-base);
-    opacity: var(--toast-alpha, 0.95);
-    border: 1px solid var(--border-color);
-    border-left: calc(3px * var(--toast-scale, 1)) solid var(--accent-core);
+    background: rgba(20, 20, 20, var(--toast-bg-alpha, 0.95));
+    border: 1px solid rgba(255, 255, 255, calc(var(--toast-bg-alpha, 0.95) * 0.14));
+    border-left: calc(3px * var(--toast-scale, 1)) solid color-mix(in srgb, var(--accent-core) calc(var(--toast-text-alpha, 1) * 100%), transparent);
     border-radius: calc(6px * var(--toast-scale, 1));
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72), 0 2px 8px rgba(0, 0, 0, 0.55);
+    box-shadow:
+        0 10px 28px rgba(0, 0, 0, calc(0.72 * var(--toast-bg-alpha, 0.95))),
+        0 2px 8px rgba(0, 0, 0, calc(0.55 * var(--toast-bg-alpha, 0.95)));
     padding: calc(10px * var(--toast-scale, 1)) calc(12px * var(--toast-scale, 1)) calc(11px * var(--toast-scale, 1));
     display: flex;
     flex-direction: column;
     gap: calc(3px * var(--toast-scale, 1));
     animation: rw-toast-in 0.18s ease-out;
+}
+
+.rw-toast > .rw-toast-head,
+.rw-toast > .rw-toast-title,
+.rw-toast > .rw-toast-body,
+.rw-toast > .rw-toast-condensed-row,
+.rw-toast > .rw-toast-actions,
+.rw-toast > .rw-toast-progress {
+    opacity: var(--toast-text-alpha, 1);
+}
+
+.rw-toast-raid_alarm > .rw-toast-head,
+.rw-toast-raid_alarm > .rw-toast-title,
+.rw-toast-raid_alarm > .rw-toast-body,
+.rw-toast-raid_alarm > .rw-toast-condensed-row,
+.rw-toast-raid_alarm > .rw-toast-actions {
+    opacity: max(0.85, var(--toast-text-alpha, 1));
 }
 
 .rw-toast-condensed {
@@ -1510,27 +1610,26 @@ body.toast-body #root {
 }
 
 .rw-toast-online {
-    border-left-color: var(--success);
+    border-left-color: color-mix(in srgb, var(--success) calc(var(--toast-text-alpha, 1) * 100%), transparent);
 }
 
 .rw-toast-offline {
-    border-left-color: var(--text-muted);
+    border-left-color: color-mix(in srgb, var(--text-muted) calc(var(--toast-text-alpha, 1) * 100%), transparent);
 }
 
 .rw-toast-rename {
-    border-left-color: var(--status-info);
+    border-left-color: color-mix(in srgb, var(--status-info) calc(var(--toast-text-alpha, 1) * 100%), transparent);
 }
 
 .rw-toast-update {
-    border-color: color-mix(in srgb, var(--success) 45%, var(--border-color));
-    border-left-color: var(--success);
+    border-color: color-mix(in srgb, var(--success) calc(var(--toast-bg-alpha, 0.95) * 45%), rgba(255, 255, 255, calc(var(--toast-bg-alpha, 0.95) * 0.14)));
+    border-left-color: color-mix(in srgb, var(--success) calc(var(--toast-text-alpha, 1) * 100%), transparent);
 }
 
 .rw-toast-raid_alarm {
-    opacity: max(0.9, var(--toast-alpha, 0.95));
     border-color: color-mix(in srgb, var(--danger) 65%, var(--border-color));
     border-left-color: var(--danger);
-    background: color-mix(in srgb, var(--danger) 18%, var(--surface-base));
+    background: rgba(54, 18, 16, max(0.88, var(--toast-bg-alpha, 0.95)));
 }
 
 .rw-toast-head {
@@ -1588,8 +1687,8 @@ body.toast-body #root {
     letter-spacing: 0.03em;
     text-transform: uppercase;
     color: var(--text-secondary);
-    background: var(--surface-raised);
-    border: 1px solid var(--border-color);
+    background: rgba(26, 26, 26, var(--toast-bg-alpha, 0.95));
+    border: 1px solid rgba(255, 255, 255, calc(var(--toast-bg-alpha, 0.95) * 0.14));
     border-radius: calc(2px * var(--toast-scale, 1));
     padding: 0 calc(5px * var(--toast-scale, 1));
     overflow: hidden;

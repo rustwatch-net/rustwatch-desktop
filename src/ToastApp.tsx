@@ -18,6 +18,7 @@ const EMPTY_SNAPSHOT: DesktopToastSnapshot = {
     scale: 1,
     corner: 'bottom_right',
     opacity: 0.95,
+    textOpacity: 1,
     clickThrough: true,
 };
 
@@ -30,6 +31,7 @@ function normalizeSnapshot(raw: DesktopToastSnapshot | DesktopToast[] | null): D
             scale: 1,
             corner: 'bottom_right',
             opacity: 0.95,
+            textOpacity: 1,
             clickThrough: true,
         };
     }
@@ -45,7 +47,8 @@ function normalizeSnapshot(raw: DesktopToastSnapshot | DesktopToast[] | null): D
         condensed: Boolean(raw.condensed),
         scale: Math.max(0.7, Math.min(1.5, raw.scale ?? 1)),
         corner,
-        opacity: Math.max(0.3, Math.min(1, raw.opacity ?? 0.95)),
+        opacity: Math.max(0, Math.min(1, raw.opacity ?? 0.95)),
+        textOpacity: Math.max(0.2, Math.min(1, raw.textOpacity ?? 1)),
         clickThrough: Boolean(raw.clickThrough),
     };
 }
@@ -80,7 +83,8 @@ export function ToastApp() {
 
     const stackStyle = {
         '--toast-scale': String(snapshot.scale),
-        '--toast-alpha': String(snapshot.opacity),
+        '--toast-bg-alpha': String(snapshot.opacity),
+        '--toast-text-alpha': String(snapshot.textOpacity),
     } as CSSProperties;
 
     const stackHasInteractive = snapshot.toasts.some(

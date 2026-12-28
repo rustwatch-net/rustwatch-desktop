@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { DesktopAppState, DesktopUpdateState, ToastCorner, TrackerAlertPrefs } from './types';
@@ -102,7 +102,45 @@ export function SettingsApp() {
     const [busy, setBusy] = useState(false);
     const [copiedLink, setCopiedLink] = useState(false);
     const [copiedConnect, setCopiedConnect] = useState(false);
+    const [confirmReset, setConfirmReset] = useState(false);
+    const [canScrollDown, setCanScrollDown] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const panelRef = useRef<HTMLElement | null>(null);
+
+    const updateScrollCue = () => {
+        const el = panelRef.current;
+        if (!el) {
+            setCanScrollDown(false);
+            return;
+        }
+        setCanScrollDown(el.scrollHeight - el.clientHeight - el.scrollTop > 8);
+    };
+
+    useEffect(() => {
+        if (panelRef.current) {
+            panelRef.current.scrollTop = 0;
+        }
+        const raf = window.requestAnimationFrame(updateScrollCue);
+        return () => window.cancelAnimationFrame(raf);
+    }, [activeTab]);
+
+    useEffect(() => {
+        const raf = window.requestAnimationFrame(updateScrollCue);
+        window.addEventListener('resize', updateScrollCue);
+        const el = panelRef.current;
+        const observer =
+            el && typeof ResizeObserver !== 'undefined'
+                ? new ResizeObserver(updateScrollCue)
+                : null;
+        if (el && observer) {
+            observer.observe(el);
+        }
+        return () => {
+            window.cancelAnimationFrame(raf);
+            window.removeEventListener('resize', updateScrollCue);
+            observer?.disconnect();
+        };
+    }, [activeTab, state]);
 
     useEffect(() => {
         void invoke<DesktopAppState>('get_state').then(setState);
@@ -144,12 +182,14 @@ export function SettingsApp() {
     const toastScale = state.toastScale ?? 1;
     const toastCorner: ToastCorner = state.toastCorner ?? 'bottom_right';
     const toastOpacity = state.toastOpacity ?? 0.95;
+    const toastTextOpacity = state.toastTextOpacity ?? 1;
     const toastClickThrough = state.toastClickThrough ?? true;
     const updateToastAppearance = (patch: {
         condensed?: boolean;
         scale?: number;
         corner?: ToastCorner;
         opacity?: number;
+        textOpacity?: number;
         clickThrough?: boolean;
     }) =>
         void invoke('set_toast_appearance', {
@@ -157,6 +197,7 @@ export function SettingsApp() {
             scale: patch.scale ?? toastScale,
             corner: patch.corner ?? toastCorner,
             opacity: patch.opacity ?? toastOpacity,
+            textOpacity: patch.textOpacity ?? toastTextOpacity,
             clickThrough: patch.clickThrough ?? toastClickThrough,
         });
     const snoozeLeft = formatSnoozeRemaining(state.notificationsSnoozeUntilMs ?? null);
@@ -342,6 +383,47 @@ export function SettingsApp() {
                 </div>
             )}
 
+            {state.pendingInstanceSwitch && (
+                <div className="rw-callout rw-callout-info rw-update-banner" role="alert">
+                    <div className="row">
+                        <div className="rw-update-title">
+                            <span className="dot dot-info-pulse" />
+                            <strong>Another Build Opened</strong>
+                        </div>
+                        <button
+                            type="button"
+                            className="rw-toast-close"
+                            aria-label="Keep current build"
+                            onClick={() => void invoke('dismiss_instance_switch')}
+                        >
+                            ×
+                        </button>
+                    </div>
+                    <span className="muted" title={state.pendingInstanceSwitch.execPath}>
+                        {`${state.pendingInstanceSwitch.fileName} was launched while this instance (v${__APP_VERSION__}) is running.`}
+                    </span>
+                    <div className="row row-wrap">
+                        <button
+                            type="button"
+                            className="btn btn-primary btn-compact"
+                            disabled={busy}
+                            onClick={() =>
+                                void runAction(() => invoke('switch_to_launched_instance'))
+                            }
+                        >
+                            Restart with Opened Build
+                        </button>
+                        <button
+                            type="button"
+                            className="btn btn-ghost btn-compact"
+                            onClick={() => void invoke('dismiss_instance_switch')}
+                        >
+                            Keep Current
+                        </button>
+                    </div>
+                </div>
+            )}
+
             {error && (
                 <div className="rw-callout rw-callout-danger" role="alert">
                     {error}
@@ -495,7 +577,13 @@ export function SettingsApp() {
                         </button>
                     </nav>
 
-                    <main className="rw-tab-panel" role="tabpanel">
+                    <div className={canScrollDown ? 'rw-tab-panel-wrap rw-can-scroll-down' : 'rw-tab-panel-wrap'}>
+                    <main
+                        ref={panelRef}
+                        className="rw-tab-panel"
+                        role="tabpanel"
+                        onScroll={updateScrollCue}
+                    >
                         {activeTab === 'wipe' && (
                             <>
                                 <section className="rw-section">
@@ -823,11 +911,11 @@ export function SettingsApp() {
                                                     </span>
                                                 </label>
                                                 <label className="rw-slider-row">
-                                                    <span className="rw-slider-label">Notification Opacity</span>
+                                                    <span className="rw-slider-label">Background Opacity</span>
                                                     <input
                                                         type="range"
                                                         className="rw-range"
-                                                        min={0.3}
+                                                        min={0}
                                                         max={1}
                                                         step={0.05}
                                                         value={toastOpacity}
@@ -841,6 +929,25 @@ export function SettingsApp() {
                                                         {`${Math.round(toastOpacity * 100)}%`}
                                                     </span>
                                                 </label>
+                                                <label className="rw-slider-row">
+                                                    <span className="rw-slider-label">Text Opacity</span>
+                                                    <input
+                                                        type="range"
+                                                        className="rw-range"
+                                                        min={0.2}
+                                                        max={1}
+                                                        step={0.05}
+                                                        value={toastTextOpacity}
+                                                        onChange={(e) =>
+                                                            updateToastAppearance({
+                                                                textOpacity: Number(e.target.value),
+                                                            })
+                                                        }
+                                                    />
+                                                    <span className="rw-slider-val tabular">
+                                                        {`${Math.round(toastTextOpacity * 100)}%`}
+                                                    </span>
+                                                </label>
                                                 <label
                                                     className="rw-slider-row"
                                                     title="How long tracker popups stay on screen (raid alarms stay until silenced)"
@@ -852,7 +959,7 @@ export function SettingsApp() {
                                                         min={3}
                                                         max={30}
                                                         step={1}
-                                                        value={state.toastDurationSecs ?? 6}
+                                                        value={state.toastDurationSecs ?? 3}
                                                         onChange={(e) =>
                                                             void invoke('set_toast_duration', {
                                                                 seconds: Number(e.target.value),
@@ -860,7 +967,7 @@ export function SettingsApp() {
                                                         }
                                                     />
                                                     <span className="rw-slider-val tabular">
-                                                        {`${state.toastDurationSecs ?? 6}s`}
+                                                        {`${state.toastDurationSecs ?? 3}s`}
                                                     </span>
                                                 </label>
                                             </>
@@ -1558,9 +1665,84 @@ export function SettingsApp() {
                                         />
                                     </div>
                                 </section>
+
+                                <section className="rw-section">
+                                    <div className="rw-section-header">
+                                        <h2 className="rw-section-title">Defaults</h2>
+                                    </div>
+                                    <div className="card">
+                                        <div className="rw-reset-row">
+                                            <span className="rw-toggle-copy">
+                                                <span className="rw-toggle-label">Reset Settings to Defaults</span>
+                                                <span className="muted">
+                                                    Restores overlay, notification, siren, tracker, and privacy preferences. Keeps your sign-in session and active wipe.
+                                                </span>
+                                            </span>
+                                            {!confirmReset ? (
+                                                <button
+                                                    type="button"
+                                                    className="btn btn-compact"
+                                                    onClick={() => setConfirmReset(true)}
+                                                >
+                                                    Reset Defaults
+                                                </button>
+                                            ) : (
+                                                <div className="rw-header-actions">
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-danger btn-compact"
+                                                        onClick={() => {
+                                                            setConfirmReset(false);
+                                                            void invoke('reset_settings_to_defaults');
+                                                        }}
+                                                    >
+                                                        Confirm Reset
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-ghost btn-compact"
+                                                        onClick={() => setConfirmReset(false)}
+                                                    >
+                                                        Cancel
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                </section>
                             </>
                         )}
                     </main>
+                    {canScrollDown && (
+                        <button
+                            type="button"
+                            className="rw-scroll-cue"
+                            onClick={() => {
+                                panelRef.current?.scrollBy({
+                                    top: 260,
+                                    behavior: 'smooth',
+                                });
+                            }}
+                        >
+                            <span>Scroll for More</span>
+                            <svg
+                                width="11"
+                                height="11"
+                                viewBox="0 0 12 12"
+                                fill="none"
+                                aria-hidden="true"
+                            >
+                                <path
+                                    d="M2.5 4.25L6 7.75L9.5 4.25"
+                                    stroke="currentColor"
+                                    strokeWidth="1.6"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                />
+                            </svg>
+                        </button>
+                    )}
+                    </div>
 
                     <footer className="rw-footer">
                         <button

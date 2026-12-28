@@ -146,6 +146,28 @@ pub fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String> {
         .map_err(|e| format!("Could not open browser: {e}"))
 }
 
+pub fn current_persistent_exec_path() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let p = std::fs::canonicalize(&exe).unwrap_or(exe);
+    p.to_str().map(|s| s.to_string())
+}
+
+pub fn wait_for_pid_exit(_pid: u32) {
+    std::thread::sleep(Duration::from_millis(750));
+}
+
+pub fn spawn_replacement_instance(exec_path: &str, current_pid: u32) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    Command::new(exec_path)
+        .arg(format!("--wait-pid={current_pid}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not launch opened build: {e}"))
+}
+
 #[cfg(target_os = "windows")]
 const WIN_RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 #[cfg(target_os = "windows")]

@@ -16,8 +16,8 @@ use serde::Deserialize;
 use state::{
     compute_unique_online_count, ActiveAlarmBanner, ConnectionStatus, DesktopAppState,
     DesktopFeedEvent, DesktopToast, DesktopToastSnapshot, DesktopTracker, DesktopUpdateState,
-    DesktopWipe, MonitorInfo, PersistedConfig, ToastCorner, ToastKind, TrackerAlertPrefs,
-    UpdateStatus,
+    DesktopWipe, MonitorInfo, PendingInstanceSwitch, PersistedConfig, ToastCorner, ToastKind,
+    TrackerAlertPrefs, UpdateStatus,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -70,6 +70,7 @@ pub struct CoreInner {
     pub monitors: Vec<MonitorInfo>,
     pub toasts: Vec<DesktopToast>,
     pub pending_auth_url: Option<String>,
+    pub pending_instance_switch: Option<PendingInstanceSwitch>,
     pub update: DesktopUpdateState,
     pub caps: PlatformCaps,
     pub config: PersistedConfig,
@@ -132,6 +133,7 @@ impl SharedCore {
                 monitors: Vec::new(),
                 toasts: Vec::new(),
                 pending_auth_url: None,
+                pending_instance_switch: None,
                 update: DesktopUpdateState::initial(updater::updater_enabled()),
                 caps: PlatformCaps::default(),
                 config,
@@ -334,6 +336,7 @@ impl SharedCore {
             toast_scale: inner.config.toast_scale,
             toast_corner: inner.config.toast_corner,
             toast_opacity: inner.config.toast_opacity,
+            toast_text_opacity: inner.config.toast_text_opacity,
             toast_click_through: inner.config.toast_click_through,
             unique_online_count,
             server_players: inner.server_players,
@@ -343,6 +346,7 @@ impl SharedCore {
             active_raid_banner: inner.active_raid_banner.clone(),
             siren_playing: self.siren.is_playing(),
             autostart_enabled: platform::is_autostart_enabled(),
+            pending_instance_switch: inner.pending_instance_switch.clone(),
             update: inner.update.clone(),
         }
     }
@@ -354,7 +358,8 @@ impl SharedCore {
             condensed: inner.config.toast_condensed,
             scale: inner.config.toast_scale.clamp(0.7, 1.5),
             corner: inner.config.toast_corner,
-            opacity: inner.config.toast_opacity.clamp(0.3, 1.0),
+            opacity: inner.config.toast_opacity.clamp(0.0, 1.0),
+            text_opacity: inner.config.toast_text_opacity.clamp(0.2, 1.0),
             click_through: inner.config.toast_click_through,
         }
     }
@@ -384,7 +389,8 @@ impl SharedCore {
                     condensed: inner.config.toast_condensed,
                     scale: inner.config.toast_scale.clamp(0.7, 1.5),
                     corner: inner.config.toast_corner,
-                    opacity: inner.config.toast_opacity.clamp(0.3, 1.0),
+                    opacity: inner.config.toast_opacity.clamp(0.0, 1.0),
+                    text_opacity: inner.config.toast_text_opacity.clamp(0.2, 1.0),
                     click_through: inner.config.toast_click_through,
                 },
                 inner.config.overlay_monitor_id.clone(),
@@ -1212,6 +1218,7 @@ fn set_toast_appearance(
     scale: f32,
     corner: ToastCorner,
     opacity: f32,
+    text_opacity: f32,
     click_through: bool,
 ) {
     let has_active_toasts = {
@@ -1219,7 +1226,8 @@ fn set_toast_appearance(
         inner.config.toast_condensed = condensed;
         inner.config.toast_scale = scale.clamp(0.7, 1.5);
         inner.config.toast_corner = corner;
-        inner.config.toast_opacity = opacity.clamp(0.3, 1.0);
+        inner.config.toast_opacity = opacity.clamp(0.0, 1.0);
+        inner.config.toast_text_opacity = text_opacity.clamp(0.2, 1.0);
         inner.config.toast_click_through = click_through;
         !inner.toasts.is_empty()
     };
@@ -1606,6 +1614,35 @@ fn set_autostart_enabled(
 }
 
 #[tauri::command]
+fn reset_settings_to_defaults(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
+    core.snooze_gen.fetch_add(1, Ordering::AcqRel);
+    let (config_snapshot, caps) = {
+        let mut inner = core.lock_inner();
+        let kept_wipe = inner.config.selected_wipe_id.clone();
+        let kept_incidents = inner.config.seen_incidents.clone();
+        let mut next = PersistedConfig::default();
+        next.selected_wipe_id = kept_wipe;
+        next.seen_incidents = kept_incidents;
+        inner.config = next;
+        (inner.config.clone(), inner.caps)
+    };
+    core.inner().persist_config();
+    let (show, locked, _) = core.effective_overlay_visible();
+    platform::sync_overlay_window(&app, caps, show, locked);
+    apply_overlay_size_from_config(&app, &config_snapshot, caps);
+    if caps.overlay_layer_shell {
+        platform::set_overlay_position(&app, caps, 24, 24);
+    } else {
+        let (mx, my, _, _) = active_monitor_bounds(&core.lock_inner().monitors, None);
+        platform::set_overlay_position(&app, caps, mx + 24, my + 24);
+    }
+    if !core.lock_inner().toasts.is_empty() {
+        core.sync_toast_window(&app);
+    }
+    core.emit_state(&app);
+}
+
+#[tauri::command]
 async fn check_for_updates(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<(), String> {
     updater::check_for_updates_manual(app, Arc::clone(core.inner())).await;
     Ok(())
@@ -1621,6 +1658,36 @@ fn dismiss_update_error(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
     updater::dismiss_update_error(&app, core.inner());
 }
 
+#[tauri::command]
+fn dismiss_instance_switch(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
+    {
+        let mut inner = core.lock_inner();
+        inner.pending_instance_switch = None;
+    }
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn switch_to_launched_instance(
+    app: AppHandle,
+    core: State<'_, Arc<SharedCore>>,
+) -> Result<(), String> {
+    let exec_path = {
+        let mut inner = core.lock_inner();
+        inner
+            .pending_instance_switch
+            .take()
+            .map(|p| p.exec_path)
+            .ok_or_else(|| "No pending opened build to switch to.".to_string())?
+    };
+    core.save_config_sync();
+    core.stop_stream();
+    core.siren.silence();
+    platform::spawn_replacement_instance(&exec_path, std::process::id())?;
+    app.exit(0);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let core = Arc::new(SharedCore::new());
@@ -1630,11 +1697,33 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            // Ignore duplicate login/autostart invocations quietly.
+            if args.iter().any(|a| a == "--autostart") {
+                return;
+            }
+            if let Some(core) = app.try_state::<Arc<SharedCore>>() {
+                if let Some(exec_path) = platform::detect_different_launched_executable(&args, &cwd) {
+                    let file_name = Path::new(&exec_path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&exec_path)
+                        .to_string();
+                    {
+                        let mut inner = core.lock_inner();
+                        inner.pending_instance_switch = Some(PendingInstanceSwitch {
+                            exec_path,
+                            file_name,
+                        });
+                    }
+                    core.emit_state(app);
+                }
+            }
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.show();
                 let _ = win.unminimize();
                 let _ = win.set_focus();
+                let _ = win.request_user_attention(Some(tauri::UserAttentionType::Informational));
             }
         }))
         .manage(core)
@@ -1681,9 +1770,12 @@ pub fn run() {
             set_overlay_width,
             open_rustwatch_web,
             set_autostart_enabled,
+            reset_settings_to_defaults,
             check_for_updates,
             restart_to_update,
             dismiss_update_error,
+            switch_to_launched_instance,
+            dismiss_instance_switch,
         ])
         .on_window_event(|window, event| {
             if window.label() == "main" || window.label() == "toasts" {

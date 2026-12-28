@@ -92,6 +92,11 @@ export interface DesktopUpdateState {
     message: string | null;
 }
 
+export interface PendingInstanceSwitch {
+    execPath: string;
+    fileName: string;
+}
+
 export interface DesktopToast {
     id: number;
     kind: ToastKind;
@@ -108,6 +113,7 @@ export interface DesktopToastSnapshot {
     scale: number;
     corner: ToastCorner;
     opacity: number;
+    textOpacity: number;
     clickThrough: boolean;
 }
 
@@ -161,6 +167,7 @@ export interface DesktopAppState {
     toastScale: number;
     toastCorner: ToastCorner;
     toastOpacity: number;
+    toastTextOpacity: number;
     toastClickThrough: boolean;
     uniqueOnlineCount: number | null;
     serverPlayers: number | null;
@@ -170,5 +177,6 @@ export interface DesktopAppState {
     activeRaidBanner: ActiveAlarmBanner | null;
     sirenPlaying: boolean;
     autostartEnabled: boolean;
+    pendingInstanceSwitch: PendingInstanceSwitch | null;
     update: DesktopUpdateState;
 }

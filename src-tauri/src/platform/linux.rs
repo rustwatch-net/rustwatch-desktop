@@ -398,6 +398,11 @@ pub fn init_process_env() {
         // NVIDIA, AMD, and COSMIC compositors.
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
+    if std::env::var_os("GTK_OVERLAY_SCROLLING").is_none() {
+        // Keep scrollbars visibly painted in WebKitGTK whenever a settings tab
+        // overflows instead of auto-hiding them until hover.
+        std::env::set_var("GTK_OVERLAY_SCROLLING", "0");
+    }
 }
 
 pub fn init_floating_windows(app: &AppHandle, preferred_monitor_id: Option<&str>) -> PlatformCaps {
@@ -726,7 +731,7 @@ pub fn set_toast_click_through(app: &AppHandle, caps: PlatformCaps, click_throug
     });
 }
 
-pub fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String> {
+fn strip_appimage_env(cmd: &mut Command) {
     let appdir = std::env::var("APPDIR").ok();
     let sanitize_colon_list = |var_name: &str| -> Option<String> {
         let val = std::env::var(var_name).ok()?;
@@ -751,44 +756,81 @@ pub fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String> {
     let clean_path = sanitize_colon_list("PATH");
     let clean_xdg_data_dirs = sanitize_colon_list("XDG_DATA_DIRS");
 
+    for var in [
+        "LD_LIBRARY_PATH",
+        "LD_PRELOAD",
+        "APPIMAGE",
+        "APPDIR",
+        "ARGV0",
+        "OWD",
+        "GIO_MODULE_DIR",
+        "GSETTINGS_SCHEMA_DIR",
+        "GTK_PATH",
+        "GTK_EXE_PREFIX",
+        "GTK_DATA_PREFIX",
+        "GTK_IM_MODULE_FILE",
+        "GDK_PIXBUF_MODULE_FILE",
+        "QT_PLUGIN_PATH",
+        "QML2_IMPORT_PATH",
+        "PYTHONPATH",
+        "PYTHONHOME",
+    ] {
+        cmd.env_remove(var);
+    }
+    if let Some(ref p) = clean_path {
+        cmd.env("PATH", p);
+    }
+    if let Some(ref dirs) = clean_xdg_data_dirs {
+        cmd.env("XDG_DATA_DIRS", dirs);
+    } else {
+        cmd.env_remove("XDG_DATA_DIRS");
+    }
+}
+
+pub fn current_persistent_exec_path() -> Option<String> {
+    if let Ok(appimage) = std::env::var("APPIMAGE") {
+        let trimmed = appimage.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).exists() {
+            let p = std::fs::canonicalize(trimmed).unwrap_or_else(|_| trimmed.into());
+            return p.to_str().map(|s| s.to_string());
+        }
+    }
+    let exe = std::env::current_exe().ok()?;
+    let p = std::fs::canonicalize(&exe).unwrap_or(exe);
+    p.to_str().map(|s| s.to_string())
+}
+
+pub fn wait_for_pid_exit(pid: u32) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        let alive = unsafe { libc::kill(pid as libc::pid_t, 0) == 0 };
+        if !alive {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+pub fn spawn_replacement_instance(exec_path: &str, current_pid: u32) -> Result<(), String> {
+    let mut cmd = Command::new(exec_path);
+    cmd.arg(format!("--wait-pid={current_pid}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    strip_appimage_env(&mut cmd);
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not launch opened build: {e}"))
+}
+
+pub fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String> {
     let try_spawn = |bin: &str, args: &[&str]| -> bool {
         let mut cmd = Command::new(bin);
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-
-        // Strip AppImage runtime overrides so host xdg-open/browsers do not
-        // load bundled AppImage libraries and crash silently.
-        for var in [
-            "LD_LIBRARY_PATH",
-            "LD_PRELOAD",
-            "APPIMAGE",
-            "APPDIR",
-            "ARGV0",
-            "OWD",
-            "GIO_MODULE_DIR",
-            "GSETTINGS_SCHEMA_DIR",
-            "GTK_PATH",
-            "GTK_EXE_PREFIX",
-            "GTK_DATA_PREFIX",
-            "GTK_IM_MODULE_FILE",
-            "GDK_PIXBUF_MODULE_FILE",
-            "QT_PLUGIN_PATH",
-            "QML2_IMPORT_PATH",
-            "PYTHONPATH",
-            "PYTHONHOME",
-        ] {
-            cmd.env_remove(var);
-        }
-        if let Some(ref p) = clean_path {
-            cmd.env("PATH", p);
-        }
-        if let Some(ref dirs) = clean_xdg_data_dirs {
-            cmd.env("XDG_DATA_DIRS", dirs);
-        } else {
-            cmd.env_remove("XDG_DATA_DIRS");
-        }
+        strip_appimage_env(&mut cmd);
         cmd.spawn().is_ok()
     };
 
