@@ -104,8 +104,8 @@ pub fn restart_to_update(app: &AppHandle, core: &Arc<SharedCore>) -> Result<(), 
 
     #[cfg(target_os = "windows")]
     {
-        let staged = app
-            .state::<PendingUpdateStore>()
+        let store = app.state::<PendingUpdateStore>();
+        let staged = store
             .staged
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -346,8 +346,8 @@ async fn run_update_check(app: &AppHandle, core: &Arc<SharedCore>, manual: bool)
     let stage_result: Result<(), String> = {
         match update.download(on_chunk, || {}).await {
             Ok(bytes) => {
-                let mut guard = app
-                    .state::<PendingUpdateStore>()
+                let store = app.state::<PendingUpdateStore>();
+                let mut guard = store
                     .staged
                     .lock()
                     .unwrap_or_else(|p| p.into_inner());

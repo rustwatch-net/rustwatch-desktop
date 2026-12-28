@@ -1135,8 +1135,9 @@ fn open_rustwatch_web(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn check_for_updates(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
+async fn check_for_updates(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<(), String> {
     updater::check_for_updates_manual(app, Arc::clone(core.inner())).await;
+    Ok(())
 }
 
 #[tauri::command]
