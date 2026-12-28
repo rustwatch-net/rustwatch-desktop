@@ -223,6 +223,7 @@ impl SharedCore {
             recent_feed: inner.recent_feed.clone(),
             active_raid_banner: inner.active_raid_banner.clone(),
             siren_playing: self.siren.is_playing(),
+            autostart_enabled: platform::is_autostart_enabled(),
             update: inner.update.clone(),
         }
     }
@@ -1271,6 +1272,17 @@ fn open_rustwatch_web(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn set_autostart_enabled(
+    app: AppHandle,
+    core: State<'_, Arc<SharedCore>>,
+    enabled: bool,
+) -> Result<(), String> {
+    platform::set_autostart_enabled(enabled)?;
+    core.emit_state(&app);
+    Ok(())
+}
+
+#[tauri::command]
 async fn check_for_updates(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<(), String> {
     updater::check_for_updates_manual(app, Arc::clone(core.inner())).await;
     Ok(())
@@ -1336,6 +1348,7 @@ pub fn run() {
             set_overlay_position_pct,
             set_overlay_width,
             open_rustwatch_web,
+            set_autostart_enabled,
             check_for_updates,
             restart_to_update,
             dismiss_update_error,
@@ -1385,6 +1398,7 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            let launched_at_startup = std::env::args().any(|a| a == "--autostart");
             let hide_main_once = {
                 let mut inner = startup_core.lock_inner();
                 if inner.config.start_hidden_once {
@@ -1396,6 +1410,8 @@ pub fn run() {
             };
             if hide_main_once {
                 startup_core.persist_config();
+            }
+            if hide_main_once || launched_at_startup {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.hide();
                 }

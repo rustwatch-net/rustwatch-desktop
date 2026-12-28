@@ -785,3 +785,73 @@ pub fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String> {
         .open_url(url, None::<&str>)
         .map_err(|e| format!("Could not open browser: {e}"))
 }
+
+fn autostart_desktop_path() -> Option<std::path::PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("autostart").join("net.rustwatch.desktop.desktop"))
+}
+
+/// Resolves the persistent executable path for autostart.
+/// Inside an AppImage, `std::env::current_exe()` points to a temporary FUSE
+/// mount under `/tmp/.mount_*` that disappears on reboot; `$APPIMAGE` holds
+/// the real persistent AppImage path on disk.
+fn persistent_exec_path() -> Result<String, String> {
+    if let Ok(appimage) = std::env::var("APPIMAGE") {
+        let trimmed = appimage.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).exists() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    std::env::current_exe()
+        .map_err(|e| format!("Could not resolve executable path: {e}"))?
+        .to_str()
+        .map(|s| s.to_string())
+        .ok_or_else(|| "Executable path contains invalid UTF-8".to_string())
+}
+
+fn escape_desktop_exec(path: &str) -> String {
+    let escaped = path
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('`', "\\`");
+    format!("\"{escaped}\" --autostart")
+}
+
+pub fn is_autostart_enabled() -> bool {
+    autostart_desktop_path()
+        .map(|p| p.is_file())
+        .unwrap_or(false)
+}
+
+pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+    let path = autostart_desktop_path()
+        .ok_or_else(|| "Could not locate XDG autostart directory".to_string())?;
+    if !enabled {
+        if path.exists() {
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("Could not remove autostart entry: {e}"))?;
+        }
+        return Ok(());
+    }
+    let exec_path = persistent_exec_path()?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create autostart directory: {e}"))?;
+    }
+    let exec_line = escape_desktop_exec(&exec_path);
+    let content = format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Version=1.0\n\
+         Name=RustWatch Desktop\n\
+         Comment=RustWatch Desktop companion for tracker alerts, overlays, and raid alarms\n\
+         Exec={exec_line}\n\
+         Icon=rustwatch-desktop\n\
+         Terminal=false\n\
+         StartupNotify=false\n\
+         X-GNOME-Autostart-enabled=true\n"
+    );
+    std::fs::write(&path, content)
+        .map_err(|e| format!("Could not write autostart entry: {e}"))?;
+    Ok(())
+}

@@ -446,6 +446,7 @@ pub struct DesktopAppState {
     pub recent_feed: Vec<DesktopFeedEvent>,
     pub active_raid_banner: Option<ActiveAlarmBanner>,
     pub siren_playing: bool,
+    pub autostart_enabled: bool,
     pub update: DesktopUpdateState,
 }
 

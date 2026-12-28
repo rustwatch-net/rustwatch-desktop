@@ -583,6 +583,24 @@ export function SettingsApp() {
                                         </div>
                                     </section>
                                 )}
+
+                                <section className="rw-section">
+                                    <div className="rw-section-header">
+                                        <h2 className="rw-section-title">Startup</h2>
+                                    </div>
+                                    <div className="card">
+                                        <ToggleSwitch
+                                            checked={state.autostartEnabled ?? false}
+                                            label="Launch at System Startup"
+                                            hint="Start RustWatch Desktop minimized to the tray when you sign in to your computer."
+                                            onChange={(checked) =>
+                                                void runAction(() =>
+                                                    invoke('set_autostart_enabled', { enabled: checked }),
+                                                )
+                                            }
+                                        />
+                                    </div>
+                                </section>
                             </>
                         )}
 

@@ -151,5 +151,6 @@ export interface DesktopAppState {
     recentFeed: DesktopFeedEvent[];
     activeRaidBanner: ActiveAlarmBanner | null;
     sirenPlaying: boolean;
+    autostartEnabled: boolean;
     update: DesktopUpdateState;
 }

@@ -133,3 +133,118 @@ pub fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String> {
         .open_url(url, None::<&str>)
         .map_err(|e| format!("Could not open browser: {e}"))
 }
+
+#[cfg(target_os = "windows")]
+const WIN_RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+#[cfg(target_os = "windows")]
+const WIN_RUN_VALUE: &str = "RustWatch Desktop";
+
+#[cfg(target_os = "windows")]
+pub fn is_autostart_enabled() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(key) = hkcu.open_subkey(WIN_RUN_KEY) else {
+        return false;
+    };
+    key.get_value::<String, _>(WIN_RUN_VALUE)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (key, _) = hkcu
+        .create_subkey(WIN_RUN_KEY)
+        .map_err(|e| format!("Could not open Windows startup registry key: {e}"))?;
+    if !enabled {
+        let _ = key.delete_value(WIN_RUN_VALUE);
+        return Ok(());
+    }
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Could not resolve executable path: {e}"))?;
+    let exe_str = exe
+        .to_str()
+        .ok_or_else(|| "Executable path contains invalid UTF-8".to_string())?;
+    let cmd = format!("\"{exe_str}\" --autostart");
+    key.set_value(WIN_RUN_VALUE, &cmd)
+        .map_err(|e| format!("Could not save Windows startup entry: {e}"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_plist_path() -> Option<std::path::PathBuf> {
+    dirs::home_dir().map(|h| {
+        h.join("Library")
+            .join("LaunchAgents")
+            .join("net.rustwatch.desktop.plist")
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+#[cfg(target_os = "macos")]
+pub fn is_autostart_enabled() -> bool {
+    macos_plist_path().map(|p| p.is_file()).unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+    let path = macos_plist_path()
+        .ok_or_else(|| "Could not locate macOS LaunchAgents directory".to_string())?;
+    if !enabled {
+        if path.exists() {
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("Could not remove LaunchAgent plist: {e}"))?;
+        }
+        return Ok(());
+    }
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Could not resolve executable path: {e}"))?;
+    let exe_str = exe
+        .to_str()
+        .ok_or_else(|| "Executable path contains invalid UTF-8".to_string())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create LaunchAgents directory: {e}"))?;
+    }
+    let escaped_exe = xml_escape(exe_str);
+    let plist = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n\
+         <dict>\n\
+           <key>Label</key>\n\
+           <string>net.rustwatch.desktop</string>\n\
+           <key>ProgramArguments</key>\n\
+           <array>\n\
+             <string>{escaped_exe}</string>\n\
+             <string>--autostart</string>\n\
+           </array>\n\
+           <key>RunAtLoad</key>\n\
+           <true/>\n\
+         </dict>\n\
+         </plist>\n"
+    );
+    std::fs::write(&path, plist)
+        .map_err(|e| format!("Could not write LaunchAgent plist: {e}"))?;
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn is_autostart_enabled() -> bool {
+    false
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn set_autostart_enabled(_enabled: bool) -> Result<(), String> {
+    Err("Autostart is not supported on this platform".to_string())
+}

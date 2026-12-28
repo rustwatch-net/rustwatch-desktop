@@ -165,6 +165,17 @@ pub async fn pick_audio_file() -> Option<String> {
     Some(picked.path().to_string_lossy().into_owned())
 }
 
+/// Returns whether RustWatch Desktop is currently registered to launch at OS login.
+pub fn is_autostart_enabled() -> bool {
+    imp::is_autostart_enabled()
+}
+
+/// Enables or disables launching RustWatch Desktop automatically at OS login.
+/// Always opt-in; launches minimized to the tray (`--autostart`).
+pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+    imp::set_autostart_enabled(enabled)
+}
+
 /// Returns `(x, y, width, height)` for the selected, primary, or first monitor.
 pub fn active_monitor_bounds(
     monitors: &[MonitorInfo],
