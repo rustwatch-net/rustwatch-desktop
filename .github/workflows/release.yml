@@ -195,12 +195,13 @@ jobs:
           set -euo pipefail
           # Publish the draft first so browser_download_url points to the public tag path
           gh release edit "$TAG_NAME" --repo "$REPO" --draft=false --latest
-          ASSETS_JSON=$(gh api "repos/${REPO}/releases/${RELEASE_ID}" --jq '.assets')
+          RELEASE_JSON=$(gh api "repos/${REPO}/releases/${RELEASE_ID}")
           LATEST_JSON=$(gh release download "$TAG_NAME" --repo "$REPO" --pattern "latest.json" --output -)
           TMP_DIR=$(mktemp -d)
           node -e '
             const fs = require("fs");
-            const assets = JSON.parse(process.argv[1]);
+            const release = JSON.parse(process.argv[1]);
+            const assets = release.assets || [];
             const latest = JSON.parse(process.argv[2]);
             const byApiUrl = new Map(assets.map(a => [a.url, a.browser_download_url]));
             let rewritten = 0;
@@ -212,6 +213,50 @@ jobs:
             }
             console.log(`Rewrote ${rewritten} platform URLs in latest.json to public download URLs.`);
             fs.writeFileSync(process.argv[3], JSON.stringify(latest, null, 2) + "\n");
-          ' "$ASSETS_JSON" "$LATEST_JSON" "${TMP_DIR}/latest.json"
+
+            const findAsset = (pred) => assets.find(a => !a.name.endsWith(".sig") && pred(a.name));
+            const winExe = findAsset(n => n.endsWith("-setup.exe"));
+            const winMsi = findAsset(n => n.endsWith(".msi"));
+            const macDmg = findAsset(n => n.endsWith(".dmg"));
+            const linuxAppImage = findAsset(n => n.endsWith(".AppImage"));
+            const linuxDeb = findAsset(n => n.endsWith(".deb"));
+            const linuxRpm = findAsset(n => n.endsWith(".rpm"));
+
+            const rows = [];
+            if (winExe || winMsi) {
+              const links = [];
+              if (winExe) links.push(`**[Windows Installer (.exe)](${winExe.browser_download_url})**`);
+              if (winMsi) links.push(`[.msi](${winMsi.browser_download_url})`);
+              rows.push(`| **Windows** | ${links.join(" · ")} | Unsigned build — if SmartScreen warns, click **More info → Run anyway** |`);
+            }
+            if (macDmg) {
+              rows.push(`| **macOS** | **[macOS Universal (.dmg)](${macDmg.browser_download_url})** | Apple Silicon & Intel — if Gatekeeper blocks it, drag to \`/Applications\` and run \`xattr -cr "/Applications/RustWatch Desktop.app"\` |`);
+            }
+            if (linuxAppImage || linuxDeb || linuxRpm) {
+              const links = [];
+              if (linuxAppImage) links.push(`**[AppImage (.AppImage)](${linuxAppImage.browser_download_url})**`);
+              if (linuxDeb) links.push(`[.deb](${linuxDeb.browser_download_url})`);
+              if (linuxRpm) links.push(`[.rpm](${linuxRpm.browser_download_url})`);
+              rows.push(`| **Linux** | ${links.join(" · ")} | Requires WebKitGTK 2.52+ (Ubuntu/Pop!_OS 24.04+, Debian 13+, Fedora 40+, Arch) |`);
+            }
+
+            const existingBody = (release.body || "")
+              .replace(/<!-- download-guide:start -->[\s\S]*?<!-- download-guide:end -->\s*/g, "")
+              .trim();
+            const guide = [
+              "<!-- download-guide:start -->",
+              "## Which File Should I Download?",
+              "",
+              "| OS | Download | Notes |",
+              "| --- | --- | --- |",
+              ...rows,
+              "",
+              "> **What are `.sig`, `.tar.gz`, and `latest.json`?** Those are internal files used by the built-in auto-updater — you don'\''t need to download them.",
+              "<!-- download-guide:end -->",
+            ].join("\n");
+            const nextBody = existingBody ? `${guide}\n\n---\n\n${existingBody}\n` : `${guide}\n`;
+            fs.writeFileSync(process.argv[4], nextBody);
+          ' "$RELEASE_JSON" "$LATEST_JSON" "${TMP_DIR}/latest.json" "${TMP_DIR}/notes.md"
           gh release upload "$TAG_NAME" "${TMP_DIR}/latest.json" --repo "$REPO" --clobber
+          gh release edit "$TAG_NAME" --repo "$REPO" --notes-file "${TMP_DIR}/notes.md"
           rm -rf "$TMP_DIR"
