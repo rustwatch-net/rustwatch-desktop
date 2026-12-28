@@ -1,6 +1,6 @@
 [package]
 name = "rustwatch-desktop"
-version = "0.2.2"
+version = "0.2.3"
 description = "Source-available cross-platform RustWatch Desktop companion"
 license-file = "../LICENSE"
 publish = false
@@ -41,3 +41,6 @@ keyring = { version = "3", features = ["windows-native"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4"
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+gtk = "0.19"
+gdk = "0.19"
+libc = "0.2"

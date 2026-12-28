@@ -117,6 +117,7 @@ export interface DesktopAppState {
     raidAlarmSound: string;
     overlayVisible: boolean;
     overlayLocked: boolean;
+    overlayLayerShell: boolean;
     overlayOpacity: number;
     overlayTextOpacity: number;
     overlayScale: number;

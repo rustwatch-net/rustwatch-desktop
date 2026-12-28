@@ -45,8 +45,27 @@ build-linux:
       - src-tauri/target/
   script:
     - apt-get update
-    - apt-get install -y --no-install-recommends file libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libasound2-dev libdbus-1-dev libsecret-1-dev
-    - npm run tauri build
+    - apt-get install -y --no-install-recommends file libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libasound2-dev libdbus-1-dev libsecret-1-dev libgtk-layer-shell0
+    - |
+      LAYER_SO="/usr/lib/x86_64-linux-gnu/libgtk-layer-shell.so.0"
+      if [ -f "$LAYER_SO" ]; then
+        cat > src-tauri/tauri.linux-layershell.conf.json <<EOF
+      {
+        "bundle": {
+          "linux": {
+            "appimage": {
+              "files": {
+                "usr/lib/libgtk-layer-shell.so.0": "$LAYER_SO"
+              }
+            }
+          }
+        }
+      }
+      EOF
+        npm run tauri build -- --config src-tauri/tauri.linux-layershell.conf.json
+      else
+        npm run tauri build
+      fi
     - ls -lh src-tauri/target/release/bundle/appimage/ src-tauri/target/release/bundle/deb/ src-tauri/target/release/bundle/rpm/
   artifacts:
     name: "rustwatch-desktop-linux-$CI_COMMIT_SHORT_SHA"

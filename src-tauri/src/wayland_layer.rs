@@ -1,0 +1,297 @@
+//! Optional runtime integration with Wayland's `zwlr_layer_shell_v1` protocol
+//! via `libgtk-layer-shell.so.0`.
+//!
+//! On Wayland compositors that implement `wlr-layer-shell` (such as Pop!_OS
+//! COSMIC, KDE Plasma, Hyprland, and Sway), regular `xdg_toplevel` windows
+//! cannot pin themselves `alwaysOnTop` over games or position themselves
+//! programmatically. Converting the overlay and toast windows into
+//! `Layer::Overlay` surfaces pins them above fullscreen games without stealing
+//! keyboard focus.
+//!
+//! Loading `libgtk-layer-shell.so.0` dynamically via `dlopen` keeps the binary
+//! portable across X11, GNOME Wayland, and Linux distributions where
+//! `libgtk-layer-shell0` is not installed.
+
+use gtk::glib::object::ObjectType;
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::sync::OnceLock;
+use tauri::WebviewWindow;
+
+const LAYER_OVERLAY: c_int = 3;
+const EDGE_LEFT: c_int = 0;
+const EDGE_RIGHT: c_int = 1;
+const EDGE_TOP: c_int = 2;
+const EDGE_BOTTOM: c_int = 3;
+const KEYBOARD_MODE_NONE: c_int = 0;
+
+struct LayerShellApi {
+    is_supported: unsafe extern "C" fn() -> c_int,
+    init_for_window: unsafe extern "C" fn(*mut c_void),
+    is_layer_window: unsafe extern "C" fn(*mut c_void) -> c_int,
+    set_layer: unsafe extern "C" fn(*mut c_void, c_int),
+    set_anchor: unsafe extern "C" fn(*mut c_void, c_int, c_int),
+    set_margin: unsafe extern "C" fn(*mut c_void, c_int, c_int),
+    set_exclusive_zone: unsafe extern "C" fn(*mut c_void, c_int),
+    set_monitor: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    set_namespace: unsafe extern "C" fn(*mut c_void, *const c_char),
+    set_keyboard_mode: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    set_keyboard_interactivity: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+}
+
+// Function pointers loaded from a process-lifetime `dlopen` handle are safe to share.
+unsafe impl Send for LayerShellApi {}
+unsafe impl Sync for LayerShellApi {}
+
+impl LayerShellApi {
+    fn load() -> Option<&'static Self> {
+        static API: OnceLock<Option<LayerShellApi>> = OnceLock::new();
+        API.get_or_init(|| unsafe { Self::try_dlopen() }).as_ref()
+    }
+
+    unsafe fn try_dlopen() -> Option<Self> {
+        let mut candidates: Vec<CString> = Vec::new();
+        if let Ok(appdir) = std::env::var("APPDIR") {
+            if let Ok(c) = CString::new(format!("{appdir}/usr/lib/libgtk-layer-shell.so.0")) {
+                candidates.push(c);
+            }
+        }
+        for path in [
+            "libgtk-layer-shell.so.0",
+            "/usr/lib/x86_64-linux-gnu/libgtk-layer-shell.so.0",
+            "/usr/lib/aarch64-linux-gnu/libgtk-layer-shell.so.0",
+            "/usr/lib64/libgtk-layer-shell.so.0",
+            "/usr/lib/libgtk-layer-shell.so.0",
+        ] {
+            if let Ok(c) = CString::new(path) {
+                candidates.push(c);
+            }
+        }
+
+        let mut handle: *mut c_void = std::ptr::null_mut();
+        for cand in &candidates {
+            let h = libc::dlopen(cand.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+            if !h.is_null() {
+                handle = h;
+                break;
+            }
+        }
+        if handle.is_null() {
+            return None;
+        }
+
+        macro_rules! load_sym {
+            ($name:literal, $ty:ty) => {{
+                let sym = libc::dlsym(handle, concat!($name, "\0").as_ptr() as *const c_char);
+                if sym.is_null() {
+                    return None;
+                }
+                std::mem::transmute::<*mut c_void, $ty>(sym)
+            }};
+        }
+
+        macro_rules! load_opt_sym {
+            ($name:literal, $ty:ty) => {{
+                let sym = libc::dlsym(handle, concat!($name, "\0").as_ptr() as *const c_char);
+                if sym.is_null() {
+                    None
+                } else {
+                    Some(std::mem::transmute::<*mut c_void, $ty>(sym))
+                }
+            }};
+        }
+
+        Some(Self {
+            is_supported: load_sym!("gtk_layer_is_supported", unsafe extern "C" fn() -> c_int),
+            init_for_window: load_sym!(
+                "gtk_layer_init_for_window",
+                unsafe extern "C" fn(*mut c_void)
+            ),
+            is_layer_window: load_sym!(
+                "gtk_layer_is_layer_window",
+                unsafe extern "C" fn(*mut c_void) -> c_int
+            ),
+            set_layer: load_sym!(
+                "gtk_layer_set_layer",
+                unsafe extern "C" fn(*mut c_void, c_int)
+            ),
+            set_anchor: load_sym!(
+                "gtk_layer_set_anchor",
+                unsafe extern "C" fn(*mut c_void, c_int, c_int)
+            ),
+            set_margin: load_sym!(
+                "gtk_layer_set_margin",
+                unsafe extern "C" fn(*mut c_void, c_int, c_int)
+            ),
+            set_exclusive_zone: load_sym!(
+                "gtk_layer_set_exclusive_zone",
+                unsafe extern "C" fn(*mut c_void, c_int)
+            ),
+            set_monitor: load_sym!(
+                "gtk_layer_set_monitor",
+                unsafe extern "C" fn(*mut c_void, *mut c_void)
+            ),
+            set_namespace: load_sym!(
+                "gtk_layer_set_namespace",
+                unsafe extern "C" fn(*mut c_void, *const c_char)
+            ),
+            set_keyboard_mode: load_opt_sym!(
+                "gtk_layer_set_keyboard_mode",
+                unsafe extern "C" fn(*mut c_void, c_int)
+            ),
+            set_keyboard_interactivity: load_opt_sym!(
+                "gtk_layer_set_keyboard_interactivity",
+                unsafe extern "C" fn(*mut c_void, c_int)
+            ),
+        })
+    }
+
+    fn supported(&self) -> bool {
+        unsafe { (self.is_supported)() != 0 }
+    }
+
+    fn disable_keyboard(&self, win_ptr: *mut c_void) {
+        unsafe {
+            if let Some(f) = self.set_keyboard_mode {
+                f(win_ptr, KEYBOARD_MODE_NONE);
+            } else if let Some(f) = self.set_keyboard_interactivity {
+                f(win_ptr, 0);
+            }
+        }
+    }
+}
+
+fn find_gdk_monitor(preferred_monitor_id: Option<&str>) -> Option<gdk::Monitor> {
+    let display = gdk::Display::default()?;
+    let n = display.n_monitors();
+    if let Some(wanted) = preferred_monitor_id {
+        // `MonitorInfo.id` has format `<name>:<x>:<y>` where x/y may be physical or logical.
+        let mut parts = wanted.rsplitn(3, ':');
+        let wanted_y = parts.next().and_then(|s| s.parse::<i32>().ok());
+        let wanted_x = parts.next().and_then(|s| s.parse::<i32>().ok());
+        if let (Some(wx), Some(wy)) = (wanted_x, wanted_y) {
+            for i in 0..n {
+                if let Some(mon) = display.monitor(i) {
+                    let g = mon.geometry();
+                    let scale = mon.scale_factor().max(1);
+                    if (g.x() == wx && g.y() == wy)
+                        || (g.x() * scale == wx && g.y() * scale == wy)
+                    {
+                        return Some(mon);
+                    }
+                }
+            }
+        }
+    }
+    display.primary_monitor().or_else(|| display.monitor(0))
+}
+
+/// Converts the hidden overlay window into a Wayland `Layer::Overlay` surface.
+/// Must be called on the GTK main thread before the window is first shown.
+pub fn init_overlay(win: &WebviewWindow) -> bool {
+    let Some(api) = LayerShellApi::load() else {
+        return false;
+    };
+    if !api.supported() {
+        return false;
+    }
+    let Ok(gtk_win) = win.gtk_window() else {
+        return false;
+    };
+    let ptr = gtk_win.as_ptr() as *mut c_void;
+    unsafe {
+        if (api.is_layer_window)(ptr) == 0 {
+            (api.init_for_window)(ptr);
+        }
+        (api.set_layer)(ptr, LAYER_OVERLAY);
+        (api.set_anchor)(ptr, EDGE_TOP, 1);
+        (api.set_anchor)(ptr, EDGE_LEFT, 1);
+        (api.set_anchor)(ptr, EDGE_RIGHT, 0);
+        (api.set_anchor)(ptr, EDGE_BOTTOM, 0);
+        (api.set_margin)(ptr, EDGE_LEFT, 24);
+        (api.set_margin)(ptr, EDGE_TOP, 24);
+        (api.set_exclusive_zone)(ptr, -1);
+        api.disable_keyboard(ptr);
+        let ns = CStr::from_bytes_with_nul_unchecked(b"rustwatch-overlay\0");
+        (api.set_namespace)(ptr, ns.as_ptr());
+        (api.is_layer_window)(ptr) != 0
+    }
+}
+
+/// Converts the hidden floating toast window into a bottom-right `Layer::Overlay` surface.
+/// Must be called on the GTK main thread before the window is first shown.
+pub fn init_toasts(win: &WebviewWindow) -> bool {
+    let Some(api) = LayerShellApi::load() else {
+        return false;
+    };
+    if !api.supported() {
+        return false;
+    }
+    let Ok(gtk_win) = win.gtk_window() else {
+        return false;
+    };
+    let ptr = gtk_win.as_ptr() as *mut c_void;
+    unsafe {
+        if (api.is_layer_window)(ptr) == 0 {
+            (api.init_for_window)(ptr);
+        }
+        (api.set_layer)(ptr, LAYER_OVERLAY);
+        (api.set_anchor)(ptr, EDGE_BOTTOM, 1);
+        (api.set_anchor)(ptr, EDGE_RIGHT, 1);
+        (api.set_anchor)(ptr, EDGE_TOP, 0);
+        (api.set_anchor)(ptr, EDGE_LEFT, 0);
+        (api.set_margin)(ptr, EDGE_RIGHT, 16);
+        (api.set_margin)(ptr, EDGE_BOTTOM, 56);
+        (api.set_exclusive_zone)(ptr, -1);
+        api.disable_keyboard(ptr);
+        let ns = CStr::from_bytes_with_nul_unchecked(b"rustwatch-alerts\0");
+        (api.set_namespace)(ptr, ns.as_ptr());
+        (api.is_layer_window)(ptr) != 0
+    }
+}
+
+/// Updates the top-left margins of a layer-shell overlay window.
+/// Must be called on the GTK main thread.
+pub fn set_overlay_margins(win: &WebviewWindow, left: i32, top: i32) {
+    let Some(api) = LayerShellApi::load() else {
+        return;
+    };
+    let Ok(gtk_win) = win.gtk_window() else {
+        return;
+    };
+    let ptr = gtk_win.as_ptr() as *mut c_void;
+    unsafe {
+        if (api.is_layer_window)(ptr) != 0 {
+            (api.set_margin)(ptr, EDGE_LEFT, left.max(0));
+            (api.set_margin)(ptr, EDGE_TOP, top.max(0));
+        }
+    }
+}
+
+/// Binds a layer-shell window to the selected GDK monitor.
+/// Must be called on the GTK main thread.
+pub fn set_window_monitor(win: &WebviewWindow, preferred_monitor_id: Option<&str>) {
+    let Some(api) = LayerShellApi::load() else {
+        return;
+    };
+    let Ok(gtk_win) = win.gtk_window() else {
+        return;
+    };
+    let ptr = gtk_win.as_ptr() as *mut c_void;
+    let Some(mon) = find_gdk_monitor(preferred_monitor_id) else {
+        return;
+    };
+    let mon_ptr = mon.as_ptr() as *mut c_void;
+    unsafe {
+        if (api.is_layer_window)(ptr) != 0 {
+            (api.set_monitor)(ptr, mon_ptr);
+        }
+    }
+}
+
+/// Logical dimensions of the active GDK monitor for clamping overlay drag margins.
+/// Must be called on the GTK main thread.
+pub fn monitor_logical_size(preferred_monitor_id: Option<&str>) -> Option<(i32, i32)> {
+    let mon = find_gdk_monitor(preferred_monitor_id)?;
+    let g = mon.geometry();
+    Some((g.width(), g.height()))
+}

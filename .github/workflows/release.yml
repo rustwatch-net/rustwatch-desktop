@@ -106,7 +106,7 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libasound2-dev libdbus-1-dev libsecret-1-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libasound2-dev libdbus-1-dev libsecret-1-dev libgtk-layer-shell0
 
       - name: Install frontend dependencies
         run: npm ci
@@ -118,28 +118,42 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          MATRIX_PLATFORM: ${{ matrix.platform }}
         run: |
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$TAURI_SIGNING_PUBLIC_KEY" ]; then
-            node -e '
-              const fs = require("fs");
-              const cfg = {
-                bundle: { createUpdaterArtifacts: true },
-                plugins: {
-                  updater: {
-                    pubkey: process.env.TAURI_SIGNING_PUBLIC_KEY,
-                    endpoints: [`https://github.com/${process.env.GITHUB_REPOSITORY}/releases/latest/download/latest.json`]
+          node -e '
+            const fs = require("fs");
+            const cfg = { bundle: {} };
+            const hasUpdater = Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY && process.env.TAURI_SIGNING_PUBLIC_KEY);
+            if (hasUpdater) {
+              cfg.bundle.createUpdaterArtifacts = true;
+              cfg.plugins = {
+                updater: {
+                  pubkey: process.env.TAURI_SIGNING_PUBLIC_KEY,
+                  endpoints: [`https://github.com/${process.env.GITHUB_REPOSITORY}/releases/latest/download/latest.json`]
+                }
+              };
+            }
+            const layerSo = "/usr/lib/x86_64-linux-gnu/libgtk-layer-shell.so.0";
+            if (process.env.MATRIX_PLATFORM === "ubuntu-22.04" && fs.existsSync(layerSo)) {
+              cfg.bundle.linux = {
+                appimage: {
+                  files: {
+                    "usr/lib/libgtk-layer-shell.so.0": layerSo
                   }
                 }
               };
-              fs.writeFileSync("src-tauri/tauri.updater.conf.json", JSON.stringify(cfg, null, 2));
-            '
-            echo "extra_args=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "RUSTWATCH_UPDATER_ENABLED=1" >> "$GITHUB_ENV"
-          else
-            echo "extra_args=" >> "$GITHUB_OUTPUT"
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          fi
+            }
+            if (hasUpdater || cfg.bundle.linux) {
+              fs.writeFileSync("src-tauri/tauri.release.conf.json", JSON.stringify(cfg, null, 2));
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, "extra_args=--config src-tauri/tauri.release.conf.json\n");
+            } else {
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, "extra_args=\n");
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `enabled=${hasUpdater}\n`);
+            if (hasUpdater) {
+              fs.appendFileSync(process.env.GITHUB_ENV, "RUSTWATCH_UPDATER_ENABLED=1\n");
+            }
+          '
 
       - name: Build and upload to Draft GitHub Release
         if: github.ref_type == 'tag'

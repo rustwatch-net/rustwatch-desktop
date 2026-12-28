@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -18,6 +18,15 @@ function formatFeedTime(iso: string, nowMs: number): string {
 export function OverlayApp() {
     const [state, setState] = useState<DesktopAppState | null>(null);
     const [nowMs, setNowMs] = useState(() => Date.now());
+    const dragRef = useRef<{
+        mode: 'move' | 'resize';
+        pointerId: number;
+        startX: number;
+        startY: number;
+        lastX: number;
+        lastY: number;
+        inFlight: boolean;
+    } | null>(null);
 
     useEffect(() => {
         void invoke<DesktopAppState>('get_state').then(setState);
@@ -83,22 +92,75 @@ export function OverlayApp() {
         '--overlay-scale': String(scale),
     } as CSSProperties;
 
+    const handleLayerPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+        const drag = dragRef.current;
+        if (!drag || drag.pointerId !== e.pointerId || drag.inFlight) return;
+
+        if (drag.mode === 'move') {
+            const dx = Math.round(e.clientX - drag.startX);
+            const dy = Math.round(e.clientY - drag.startY);
+            if (dx === 0 && dy === 0) return;
+            drag.inFlight = true;
+            void invoke('move_overlay_by', { dx, dy }).finally(() => {
+                window.requestAnimationFrame(() => {
+                    if (dragRef.current) dragRef.current.inFlight = false;
+                });
+            });
+        } else {
+            const dw = Math.round(e.clientX - drag.lastX);
+            const dh = Math.round(e.clientY - drag.lastY);
+            if (dw === 0 && dh === 0) return;
+            drag.lastX = e.clientX;
+            drag.lastY = e.clientY;
+            drag.inFlight = true;
+            void invoke('resize_overlay_by', { dw, dh }).finally(() => {
+                window.requestAnimationFrame(() => {
+                    if (dragRef.current) dragRef.current.inFlight = false;
+                });
+            });
+        }
+    };
+
+    const handleLayerPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+        if (dragRef.current?.pointerId === e.pointerId) {
+            dragRef.current = null;
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+        }
+    };
+
     return (
         <div
             className={className}
             style={hudStyle}
-            onMouseDown={(e) => {
-                // Only initiate move drag when unlocked and clicking inside the body (not OS resize edges).
-                if (!state.overlayLocked) {
-                    const edge = 8;
-                    const nearEdge =
-                        e.clientX < edge
-                        || e.clientY < edge
-                        || e.clientX > window.innerWidth - edge
-                        || e.clientY > window.innerHeight - edge;
-                    if (!nearEdge) {
-                        void getCurrentWindow().startDragging();
-                    }
+            onPointerMove={handleLayerPointerMove}
+            onPointerUp={handleLayerPointerUp}
+            onPointerCancel={handleLayerPointerUp}
+            onPointerDown={(e) => {
+                if (state.overlayLocked || e.button !== 0) return;
+                if (state.overlayLayerShell) {
+                    dragRef.current = {
+                        mode: 'move',
+                        pointerId: e.pointerId,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        lastX: e.clientX,
+                        lastY: e.clientY,
+                        inFlight: false,
+                    };
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    return;
+                }
+                // Non-layer-shell (Windows/macOS/X11): initiate native OS window drag.
+                const edge = 8;
+                const nearEdge =
+                    e.clientX < edge
+                    || e.clientY < edge
+                    || e.clientX > window.innerWidth - edge
+                    || e.clientY > window.innerHeight - edge;
+                if (!nearEdge) {
+                    void getCurrentWindow().startDragging();
                 }
             }}
         >
@@ -176,9 +238,23 @@ export function OverlayApp() {
                 <div
                     className="overlay-resize-grip"
                     title="Drag to resize"
-                    onMouseDown={(e) => {
+                    onPointerDown={(e) => {
                         e.stopPropagation();
-                        void getCurrentWindow().startResizeDragging('SouthEast');
+                        if (e.button !== 0) return;
+                        if (state.overlayLayerShell) {
+                            dragRef.current = {
+                                mode: 'resize',
+                                pointerId: e.pointerId,
+                                startX: e.clientX,
+                                startY: e.clientY,
+                                lastX: e.clientX,
+                                lastY: e.clientY,
+                                inFlight: false,
+                            };
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                        } else {
+                            void getCurrentWindow().startResizeDragging('SouthEast');
+                        }
                     }}
                 />
             )}

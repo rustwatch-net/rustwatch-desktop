@@ -403,6 +403,7 @@ pub struct DesktopAppState {
     pub raid_alarm_sound: RaidAlarmSound,
     pub overlay_visible: bool,
     pub overlay_locked: bool,
+    pub overlay_layer_shell: bool,
     pub overlay_opacity: f32,
     pub overlay_text_opacity: f32,
     pub overlay_scale: f32,
