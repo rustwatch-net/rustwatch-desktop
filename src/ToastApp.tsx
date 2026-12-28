@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { DesktopToast, ToastKind } from './types';
+import type { DesktopToast, DesktopToastSnapshot, ToastKind } from './types';
 
 const KIND_LABELS: Record<ToastKind, string> = {
     online: 'ONLINE',
@@ -12,30 +12,123 @@ const KIND_LABELS: Record<ToastKind, string> = {
     info: 'NOTICE',
 };
 
+const EMPTY_SNAPSHOT: DesktopToastSnapshot = {
+    toasts: [],
+    condensed: false,
+    scale: 1,
+};
+
+function normalizeSnapshot(raw: DesktopToastSnapshot | DesktopToast[] | null): DesktopToastSnapshot {
+    if (!raw) return EMPTY_SNAPSHOT;
+    if (Array.isArray(raw)) {
+        return { toasts: raw, condensed: false, scale: 1 };
+    }
+    return {
+        toasts: raw.toasts ?? [],
+        condensed: Boolean(raw.condensed),
+        scale: Math.max(0.7, Math.min(1.5, raw.scale ?? 1)),
+    };
+}
+
 export function ToastApp() {
-    const [toasts, setToasts] = useState<DesktopToast[]>([]);
+    const [snapshot, setSnapshot] = useState<DesktopToastSnapshot>(EMPTY_SNAPSHOT);
 
     useEffect(() => {
-        void invoke<DesktopToast[]>('get_toasts').then(setToasts);
-        const unlisten = listen<DesktopToast[]>('toasts_updated', (event) => {
-            setToasts(event.payload);
+        void invoke<DesktopToastSnapshot>('get_toasts').then((res) =>
+            setSnapshot(normalizeSnapshot(res)),
+        );
+        const unlisten = listen<DesktopToastSnapshot>('toasts_updated', (event) => {
+            setSnapshot(normalizeSnapshot(event.payload));
         });
         return () => {
             void unlisten.then((fn) => fn());
         };
     }, []);
 
-    if (toasts.length === 0) {
+    if (snapshot.toasts.length === 0) {
         return null;
     }
 
+    const stackStyle = {
+        '--toast-scale': String(snapshot.scale),
+    } as CSSProperties;
+
     return (
-        <div className="rw-toast-stack" role="region" aria-label="RustWatch notifications">
-            {toasts.map((toast) => {
+        <div
+            className={
+                snapshot.condensed ? 'rw-toast-stack rw-toast-stack-condensed' : 'rw-toast-stack'
+            }
+            style={stackStyle}
+            role="region"
+            aria-label="RustWatch notifications"
+        >
+            {snapshot.toasts.map((toast) => {
                 const timerStyle =
                     toast.durationMs > 0
                         ? ({ '--toast-duration': `${toast.durationMs}ms` } as CSSProperties)
                         : undefined;
+
+                if (snapshot.condensed) {
+                    return (
+                        <div
+                            key={toast.id}
+                            className={`rw-toast rw-toast-condensed rw-toast-${toast.kind}${
+                                toast.critical ? ' rw-toast-critical' : ''
+                            }`}
+                            style={timerStyle}
+                            role={toast.critical ? 'alert' : 'status'}
+                        >
+                            <div className="rw-toast-condensed-row">
+                                <span className={`rw-toast-dot rw-toast-dot-${toast.kind}`} />
+                                <span className="rw-toast-condensed-text" title={`${toast.title} — ${toast.body}`}>
+                                    <span className="rw-toast-condensed-title">{toast.title}</span>
+                                    {toast.body && (
+                                        <span className="rw-toast-condensed-body tabular">
+                                            {` · ${toast.body}`}
+                                        </span>
+                                    )}
+                                </span>
+                                {toast.trackerName && (
+                                    <span className="rw-toast-tracker" title={toast.trackerName}>
+                                        {toast.trackerName}
+                                    </span>
+                                )}
+                                <button
+                                    type="button"
+                                    className="rw-toast-close"
+                                    aria-label="Dismiss notification"
+                                    onClick={() => void invoke('dismiss_toast', { toastId: toast.id })}
+                                >
+                                    ×
+                                </button>
+                            </div>
+                            {toast.critical && (
+                                <div className="rw-toast-actions rw-toast-actions-condensed">
+                                    <button
+                                        type="button"
+                                        className="btn btn-danger btn-compact"
+                                        onClick={() => void invoke('silence_raid_alarm')}
+                                    >
+                                        Silence
+                                    </button>
+                                </div>
+                            )}
+                            {toast.kind === 'update' && (
+                                <div className="rw-toast-actions rw-toast-actions-condensed">
+                                    <button
+                                        type="button"
+                                        className="btn btn-primary btn-compact"
+                                        onClick={() => void invoke('restart_to_update')}
+                                    >
+                                        Restart Now
+                                    </button>
+                                </div>
+                            )}
+                            {toast.durationMs > 0 && <div className="rw-toast-progress" />}
+                        </div>
+                    );
+                }
+
                 return (
                     <div
                         key={toast.id}

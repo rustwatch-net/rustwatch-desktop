@@ -100,6 +100,12 @@ export interface DesktopToast {
     durationMs: number;
 }
 
+export interface DesktopToastSnapshot {
+    toasts: DesktopToast[];
+    condensed: boolean;
+    scale: number;
+}
+
 export interface DesktopAppState {
     signedIn: boolean;
     pendingAuthUrl: string | null;
@@ -114,7 +120,8 @@ export interface DesktopAppState {
     trackerPrefs: Record<string, TrackerAlertPrefs>;
     raidAlarmEnabled: boolean;
     raidSirenVolume: number;
-    raidAlarmSound: string;
+    raidAlarmCustomPath: string | null;
+    raidAlarmCustomMissing: boolean;
     overlayVisible: boolean;
     overlayLocked: boolean;
     overlayLayerShell: boolean;
@@ -135,6 +142,8 @@ export interface DesktopAppState {
     notificationsPaused: boolean;
     useCustomToasts: boolean;
     toastDurationSecs: number;
+    toastCondensed: boolean;
+    toastScale: number;
     uniqueOnlineCount: number | null;
     serverPlayers: number | null;
     serverMaxPlayers: number | null;

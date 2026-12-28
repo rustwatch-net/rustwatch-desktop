@@ -1,24 +1,25 @@
 mod alerts;
 mod auth;
+mod platform;
 mod state;
 mod stream;
 mod updater;
-#[cfg(target_os = "linux")]
-mod wayland_layer;
 
-use alerts::{send_native_notification, SirenController};
+use alerts::{send_native_notification, validate_audio_file, SirenController};
 use auth::{
     base_url, clear_saved_credential_async, load_saved_credential, refresh_access_token,
     run_pkce_sign_in, save_credential_async, sign_out_remote, AccessToken, RefreshError,
 };
+use platform::{active_monitor_bounds, PlatformCaps};
 use reqwest::Client;
 use serde::Deserialize;
 use state::{
     compute_unique_online_count, ActiveAlarmBanner, ConnectionStatus, DesktopAppState,
-    DesktopFeedEvent, DesktopToast, DesktopTracker, DesktopUpdateState, DesktopWipe, MonitorInfo,
-    PersistedConfig, RaidAlarmSound, ToastKind, TrackerAlertPrefs, UpdateStatus,
+    DesktopFeedEvent, DesktopToast, DesktopToastSnapshot, DesktopTracker, DesktopUpdateState,
+    DesktopWipe, MonitorInfo, PersistedConfig, ToastKind, TrackerAlertPrefs, UpdateStatus,
 };
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -26,9 +27,13 @@ use stream::spawn_wipe_stream;
 use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
-use tauri_plugin_opener::OpenerExt;
 
 pub struct UpdateMenuItem(pub MenuItem<tauri::Wry>);
+
+/// Process-wide OS environment setup invoked from `main.rs` before GTK/WebKit starts.
+pub fn init_process_env() {
+    platform::init_process_env();
+}
 
 pub struct CoreInner {
     pub credential: Option<String>,
@@ -49,9 +54,7 @@ pub struct CoreInner {
     pub toasts: Vec<DesktopToast>,
     pub pending_auth_url: Option<String>,
     pub update: DesktopUpdateState,
-    pub overlay_layer_shell: bool,
-    pub toast_layer_shell: bool,
-    pub overlay_opaque_backdrop: bool,
+    pub caps: PlatformCaps,
     pub config: PersistedConfig,
     stream_cancel: Option<tokio::sync::watch::Sender<bool>>,
     sign_in_cancel: Option<tokio::sync::watch::Sender<bool>>,
@@ -105,9 +108,7 @@ impl SharedCore {
                 toasts: Vec::new(),
                 pending_auth_url: None,
                 update: DesktopUpdateState::initial(updater::updater_enabled()),
-                overlay_layer_shell: false,
-                toast_layer_shell: false,
-                overlay_opaque_backdrop: false,
+                caps: PlatformCaps::default(),
                 config,
                 stream_cancel: None,
                 sign_in_cancel: None,
@@ -162,6 +163,17 @@ impl SharedCore {
             .unwrap_or_default();
         let unique_online_count =
             compute_unique_online_count(inner.presence_known, &inner.trackers, &tracker_prefs);
+        let raid_alarm_custom_missing = inner
+            .config
+            .raid_alarm_custom_path
+            .as_deref()
+            .map(|p| !Path::new(p).is_file())
+            .unwrap_or(false);
+        let (pos_x_pct, pos_y_pct) = compute_overlay_pos_pct(
+            &inner.config,
+            &inner.monitors,
+            inner.caps.overlay_layer_shell,
+        );
         DesktopAppState {
             signed_in: inner.credential.is_some(),
             pending_auth_url: inner.pending_auth_url.clone(),
@@ -176,17 +188,19 @@ impl SharedCore {
             tracker_prefs,
             raid_alarm_enabled: inner.config.raid_alarm_enabled,
             raid_siren_volume: inner.config.raid_siren_volume,
-            raid_alarm_sound: inner.config.raid_alarm_sound,
+            raid_alarm_custom_path: inner.config.raid_alarm_custom_path.clone(),
+            raid_alarm_custom_missing,
             overlay_visible: inner.config.overlay_visible,
             overlay_locked: inner.config.overlay_locked,
-            overlay_layer_shell: inner.overlay_layer_shell,
-            overlay_opaque_backdrop: inner.overlay_opaque_backdrop,
-            overlay_pos_x_pct: compute_overlay_pos_pct(&inner.config, &inner.monitors, inner.overlay_layer_shell).0,
-            overlay_pos_y_pct: compute_overlay_pos_pct(&inner.config, &inner.monitors, inner.overlay_layer_shell).1,
-            overlay_width_px: inner
-                .config
-                .overlay_width
-                .unwrap_or_else(|| compute_default_overlay_logical_size(&inner.config).0.round() as u32),
+            overlay_layer_shell: inner.caps.overlay_layer_shell,
+            overlay_opaque_backdrop: inner.caps.overlay_opaque_backdrop,
+            overlay_pos_x_pct: pos_x_pct,
+            overlay_pos_y_pct: pos_y_pct,
+            overlay_width_px: inner.config.overlay_width.unwrap_or_else(|| {
+                compute_default_overlay_logical_size(&inner.config)
+                    .0
+                    .round() as u32
+            }),
             overlay_opacity: inner.config.overlay_opacity,
             overlay_text_opacity: inner.config.overlay_text_opacity,
             overlay_scale: inner.config.overlay_scale,
@@ -200,6 +214,8 @@ impl SharedCore {
             notifications_paused: inner.config.notifications_paused,
             use_custom_toasts: inner.config.use_custom_toasts,
             toast_duration_secs: inner.config.toast_duration_secs,
+            toast_condensed: inner.config.toast_condensed,
+            toast_scale: inner.config.toast_scale,
             unique_online_count,
             server_players: inner.server_players,
             server_max_players: inner.server_max_players,
@@ -211,9 +227,53 @@ impl SharedCore {
         }
     }
 
+    pub fn toast_snapshot(&self) -> DesktopToastSnapshot {
+        let inner = self.lock_inner();
+        DesktopToastSnapshot {
+            toasts: inner.toasts.clone(),
+            condensed: inner.config.toast_condensed,
+            scale: inner.config.toast_scale.clamp(0.7, 1.5),
+        }
+    }
+
     pub fn emit_state(&self, app: &AppHandle) {
-        let snap = self.snapshot();
-        let _ = app.emit("state_updated", snap);
+        let _ = app.emit("state_updated", self.snapshot());
+    }
+
+    fn sync_toast_window(&self, app: &AppHandle) {
+        let (snap, preferred_monitor_id, caps) = {
+            let inner = self.lock_inner();
+            (
+                DesktopToastSnapshot {
+                    toasts: inner.toasts.clone(),
+                    condensed: inner.config.toast_condensed,
+                    scale: inner.config.toast_scale.clamp(0.7, 1.5),
+                },
+                inner.config.overlay_monitor_id.clone(),
+                inner.caps,
+            )
+        };
+        let _ = app.emit("toasts_updated", &snap);
+        if snap.toasts.is_empty() {
+            if let Some(win) = app.get_webview_window("toasts") {
+                let _ = win.hide();
+            }
+            return;
+        }
+        let (logical_w, logical_h) =
+            compute_toast_window_size(&snap.toasts, snap.condensed, snap.scale);
+        platform::position_toast_window(
+            app,
+            caps,
+            preferred_monitor_id.as_deref(),
+            logical_w,
+            logical_h,
+        );
+        if let Some(win) = app.get_webview_window("toasts") {
+            let _ = win.set_always_on_top(true);
+            let _ = win.set_visible_on_all_workspaces(true);
+            let _ = win.show();
+        }
     }
 
     pub fn notify(
@@ -225,13 +285,9 @@ impl SharedCore {
         tracker_name: Option<String>,
         critical: bool,
     ) {
-        let (use_custom, preferred_monitor_id, toast_duration_secs) = {
+        let (use_custom, toast_duration_secs) = {
             let inner = self.lock_inner();
-            (
-                inner.config.use_custom_toasts,
-                inner.config.overlay_monitor_id.clone(),
-                inner.config.toast_duration_secs,
-            )
+            (inner.config.use_custom_toasts, inner.config.toast_duration_secs)
         };
         if !use_custom {
             send_native_notification(app, title, body, critical);
@@ -257,7 +313,7 @@ impl SharedCore {
             duration_ms,
         };
 
-        let snapshot = {
+        {
             let mut inner = self.lock_inner();
             inner.toasts.push(toast);
             while inner.toasts.len() > 4 {
@@ -267,27 +323,8 @@ impl SharedCore {
                     inner.toasts.remove(0);
                 }
             }
-            inner.toasts.clone()
-        };
-
-        let action_rows = snapshot
-            .iter()
-            .filter(|t| t.critical || t.kind == ToastKind::Update)
-            .count();
-        let toast_layer_shell = self.lock_inner().toast_layer_shell;
-        position_toast_window(
-            app,
-            preferred_monitor_id.as_deref(),
-            snapshot.len(),
-            action_rows,
-            toast_layer_shell,
-        );
-        if let Some(win) = app.get_webview_window("toasts") {
-            let _ = win.set_always_on_top(true);
-            let _ = win.set_visible_on_all_workspaces(true);
-            let _ = win.show();
         }
-        let _ = app.emit("toasts_updated", snapshot);
+        self.sync_toast_window(app);
 
         if duration_ms > 0 {
             let core = Arc::clone(self);
@@ -300,72 +337,26 @@ impl SharedCore {
     }
 
     pub fn dismiss_toast_by_id(&self, app: &AppHandle, toast_id: u64) {
-        let (changed, snapshot, preferred_monitor_id) = {
+        let changed = {
             let mut inner = self.lock_inner();
             let before = inner.toasts.len();
             inner.toasts.retain(|t| t.id != toast_id);
-            (
-                inner.toasts.len() != before,
-                inner.toasts.clone(),
-                inner.config.overlay_monitor_id.clone(),
-            )
+            inner.toasts.len() != before
         };
-        if !changed {
-            return;
-        }
-        let _ = app.emit("toasts_updated", &snapshot);
-        if snapshot.is_empty() {
-            if let Some(win) = app.get_webview_window("toasts") {
-                let _ = win.hide();
-            }
-        } else {
-            let action_rows = snapshot
-                .iter()
-                .filter(|t| t.critical || t.kind == ToastKind::Update)
-                .count();
-            let toast_layer_shell = self.lock_inner().toast_layer_shell;
-            position_toast_window(
-                app,
-                preferred_monitor_id.as_deref(),
-                snapshot.len(),
-                action_rows,
-                toast_layer_shell,
-            );
+        if changed {
+            self.sync_toast_window(app);
         }
     }
 
     pub fn clear_critical_toasts(&self, app: &AppHandle) {
-        let (changed, snapshot, preferred_monitor_id) = {
+        let changed = {
             let mut inner = self.lock_inner();
             let before = inner.toasts.len();
             inner.toasts.retain(|t| !t.critical);
-            (
-                inner.toasts.len() != before,
-                inner.toasts.clone(),
-                inner.config.overlay_monitor_id.clone(),
-            )
+            inner.toasts.len() != before
         };
-        if !changed {
-            return;
-        }
-        let _ = app.emit("toasts_updated", &snapshot);
-        if snapshot.is_empty() {
-            if let Some(win) = app.get_webview_window("toasts") {
-                let _ = win.hide();
-            }
-        } else {
-            let action_rows = snapshot
-                .iter()
-                .filter(|t| t.critical || t.kind == ToastKind::Update)
-                .count();
-            let toast_layer_shell = self.lock_inner().toast_layer_shell;
-            position_toast_window(
-                app,
-                preferred_monitor_id.as_deref(),
-                snapshot.len(),
-                action_rows,
-                toast_layer_shell,
-            );
+        if changed {
+            self.sync_toast_window(app);
         }
     }
 
@@ -374,11 +365,7 @@ impl SharedCore {
             let mut inner = self.lock_inner();
             inner.toasts.clear();
         }
-        let empty: Vec<DesktopToast> = Vec::new();
-        let _ = app.emit("toasts_updated", empty);
-        if let Some(win) = app.get_webview_window("toasts") {
-            let _ = win.hide();
-        }
+        self.sync_toast_window(app);
     }
 
     pub fn set_status(&self, app: &AppHandle, status: ConnectionStatus, message: Option<String>) {
@@ -542,104 +529,21 @@ fn discover_monitors(app: &AppHandle) -> Vec<MonitorInfo> {
         .collect()
 }
 
-fn apply_overlay_position(app: &AppHandle, layer_shell: bool, x: i32, y: i32) {
-    #[cfg(target_os = "linux")]
-    if layer_shell {
-        let app_clone = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            if let Some(overlay) = app_clone.get_webview_window("overlay") {
-                wayland_layer::set_overlay_margins(&overlay, x, y);
-            }
-        });
-        return;
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = layer_shell;
-
-    if let Some(overlay) = app.get_webview_window("overlay") {
-        let _ = overlay.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
-    }
-}
-
-fn position_toast_window(
-    app: &AppHandle,
-    preferred_monitor_id: Option<&str>,
-    toast_count: usize,
-    action_rows: usize,
-    toast_layer_shell: bool,
-) {
-    let Some(win) = app.get_webview_window("toasts") else {
-        return;
-    };
-    let count = toast_count.clamp(1, 4) as f64;
-    let logical_w = 360.0_f64;
-    let logical_h = count * 98.0 + (action_rows as f64) * 34.0 + 16.0;
-    let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
-        logical_w, logical_h,
-    )));
-
-    #[cfg(target_os = "linux")]
-    if toast_layer_shell {
-        let app_clone = app.clone();
-        let mon_id = preferred_monitor_id.map(|s| s.to_string());
-        let w = logical_w.round() as i32;
-        let h = logical_h.round() as i32;
-        let _ = app.run_on_main_thread(move || {
-            if let Some(toast_win) = app_clone.get_webview_window("toasts") {
-                wayland_layer::set_window_monitor(&toast_win, mon_id.as_deref());
-                wayland_layer::set_layer_size(&toast_win, w, h);
-            }
-        });
-        return;
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = toast_layer_shell;
-
-    // On GTK3/Linux X11 (and some WMs), `set_size` is ignored while `resizable == false`.
-    let _ = win.set_resizable(true);
-    let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
-        logical_w, logical_h,
-    )));
-    let _ = win.set_resizable(false);
-
-    let monitors = app.available_monitors().unwrap_or_default();
-    let preferred_idx = preferred_monitor_id.and_then(|wanted| {
-        monitors.iter().enumerate().find_map(|(idx, m)| {
-            let raw_name = m
-                .name()
-                .cloned()
-                .unwrap_or_else(|| format!("Monitor {}", idx + 1));
-            let pos = m.position();
-            if format!("{raw_name}:{}:{}", pos.x, pos.y) == wanted {
-                Some(idx)
-            } else {
-                None
-            }
-        })
-    });
-    let chosen = preferred_idx
-        .and_then(|idx| monitors.into_iter().nth(idx))
-        .or_else(|| app.primary_monitor().ok().flatten())
-        .or_else(|| {
-            app.available_monitors()
-                .ok()
-                .and_then(|m| m.into_iter().next())
-        });
-
-    if let Some(m) = chosen {
-        let scale = m.scale_factor();
-        let win_w = (logical_w * scale).round() as i32;
-        let win_h = (logical_h * scale).round() as i32;
-        let margin_x = (16.0 * scale).round() as i32;
-        let margin_y = (56.0 * scale).round() as i32;
-        let pos = m.position();
-        let size = m.size();
-        let x = pos.x + size.width as i32 - win_w - margin_x;
-        let y = pos.y + size.height as i32 - win_h - margin_y;
-        let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
-            x.max(pos.x),
-            y.max(pos.y),
-        )));
+fn compute_toast_window_size(toasts: &[DesktopToast], condensed: bool, scale: f32) -> (f64, f64) {
+    let s = scale.clamp(0.7, 1.5) as f64;
+    let count = toasts.len().clamp(1, 4) as f64;
+    let action_rows = toasts
+        .iter()
+        .filter(|t| t.critical || t.kind == ToastKind::Update)
+        .count() as f64;
+    if condensed {
+        let w = (360.0 * s).round();
+        let h = ((count * 46.0 + action_rows * 30.0 + 16.0) * s).round();
+        (w, h)
+    } else {
+        let w = (360.0 * s).round();
+        let h = ((count * 98.0 + action_rows * 34.0 + 16.0) * s).round();
+        (w, h)
     }
 }
 
@@ -686,17 +590,6 @@ fn compute_default_overlay_logical_size(config: &PersistedConfig) -> (f64, f64) 
     (width, height)
 }
 
-fn active_monitor_bounds(monitors: &[MonitorInfo], selected_id: Option<&str>) -> (i32, i32, i32, i32) {
-    let chosen = selected_id
-        .and_then(|id| monitors.iter().find(|m| m.id == id))
-        .or_else(|| monitors.iter().find(|m| m.is_primary))
-        .or_else(|| monitors.first());
-    match chosen {
-        Some(m) => (m.x, m.y, m.width as i32, m.height as i32),
-        None => (0, 0, 1920, 1080),
-    }
-}
-
 fn compute_overlay_pos_pct(
     config: &PersistedConfig,
     monitors: &[MonitorInfo],
@@ -704,8 +597,14 @@ fn compute_overlay_pos_pct(
 ) -> (f32, f32) {
     let (mx, my, mw, mh) = active_monitor_bounds(monitors, config.overlay_monitor_id.as_deref());
     let (def_w, def_h) = compute_default_overlay_logical_size(config);
-    let ow = config.overlay_width.map(|w| w as i32).unwrap_or(def_w.round() as i32);
-    let oh = config.overlay_height.map(|h| h as i32).unwrap_or(def_h.round() as i32);
+    let ow = config
+        .overlay_width
+        .map(|w| w as i32)
+        .unwrap_or(def_w.round() as i32);
+    let oh = config
+        .overlay_height
+        .map(|h| h as i32)
+        .unwrap_or(def_h.round() as i32);
     let span_x = (mw - ow - 24).max(1) as f32;
     let span_y = (mh - oh - 24).max(1) as f32;
     let rel_x = if layer_shell {
@@ -729,221 +628,22 @@ fn overlay_unlock_strip_height(config: &PersistedConfig) -> f64 {
     }
 }
 
-fn apply_overlay_size_from_config(
-    app: &AppHandle,
-    config: &PersistedConfig,
-    layer_shell: bool,
-) {
-    let Some(overlay) = app.get_webview_window("overlay") else {
-        return;
-    };
+fn apply_overlay_size_from_config(app: &AppHandle, config: &PersistedConfig, caps: PlatformCaps) {
     let (def_w, def_h) = compute_default_overlay_logical_size(config);
     let extra_h = overlay_unlock_strip_height(config);
-
-    #[cfg(target_os = "linux")]
-    if layer_shell {
-        let w = config
-            .overlay_width
-            .map(|v| v.max(100) as i32)
-            .unwrap_or(def_w.round() as i32);
-        let base_h = config
-            .overlay_height
-            .map(|v| v.max(38) as i32)
-            .unwrap_or(def_h.round() as i32);
-        let h = base_h + extra_h as i32;
-        let app_clone = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            if let Some(ov) = app_clone.get_webview_window("overlay") {
-                wayland_layer::set_layer_size(&ov, w, h);
-            }
-        });
-        return;
-    }
-
-    let was_locked = config.overlay_locked;
-    if was_locked {
-        // GTK3/Linux can ignore programmatic resizes while `resizable == false`.
-        let _ = overlay.set_resizable(true);
-    }
-
-    if let (Some(w), Some(h)) = (config.overlay_width, config.overlay_height) {
-        let target_h = h.max(38) + extra_h as u32;
-        if layer_shell {
-            let _ = overlay.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
-                (w.max(100)) as f64,
-                target_h as f64,
-            )));
-        } else {
-            let _ = overlay.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(
-                w.max(100),
-                target_h,
-            )));
-        }
-    } else {
-        let _ = overlay.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
-            def_w,
-            def_h + extra_h,
-        )));
-    }
-
-    if was_locked {
-        let _ = overlay.set_resizable(false);
-    }
+    let (w, h, use_physical) = match (config.overlay_width, config.overlay_height) {
+        (Some(w), Some(h)) => (w.max(100) as f64, h.max(38) as f64 + extra_h, true),
+        (Some(w), None) => (w.max(100) as f64, def_h + extra_h, false),
+        _ => (def_w, def_h + extra_h, false),
+    };
+    platform::set_overlay_size(app, caps, w, h, config.overlay_locked, use_physical);
 }
 
-fn sync_overlay_window(app: &AppHandle, visible: bool, locked: bool, layer_shell: bool) {
-    if let Some(overlay) = app.get_webview_window("overlay") {
-        let _ = overlay.set_resizable(!locked);
-        if visible {
-            let _ = overlay.set_always_on_top(true);
-            let _ = overlay.set_visible_on_all_workspaces(true);
-            let _ = overlay.show();
-            #[cfg(target_os = "linux")]
-            if layer_shell {
-                let app_now = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    if let Some(ov) = app_now.get_webview_window("overlay") {
-                        wayland_layer::set_click_through(&ov, locked);
-                    }
-                });
-                let app_later = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(120)).await;
-                    let app_cb = app_later.clone();
-                    let _ = app_later.run_on_main_thread(move || {
-                        if let Some(ov) = app_cb.get_webview_window("overlay") {
-                            if ov.is_visible().unwrap_or(false) {
-                                wayland_layer::set_click_through(&ov, locked);
-                            }
-                        }
-                    });
-                });
-                return;
-            }
-            #[cfg(not(target_os = "linux"))]
-            let _ = layer_shell;
-
-            // On Linux GTK3/tao, `set_ignore_cursor_events(true)` panics if called
-            // before the GdkWindow is realized; defer briefly until after `show()`.
-            let overlay_clone = overlay.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(120)).await;
-                if overlay_clone.is_visible().unwrap_or(false) {
-                    let _ = overlay_clone.set_always_on_top(true);
-                    let _ = overlay_clone.set_visible_on_all_workspaces(true);
-                    let _ = overlay_clone.set_ignore_cursor_events(locked);
-                }
-            });
-        } else {
-            #[cfg(target_os = "linux")]
-            if layer_shell {
-                let app_now = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    if let Some(ov) = app_now.get_webview_window("overlay") {
-                        wayland_layer::set_click_through(&ov, false);
-                    }
-                });
-            }
-            let _ = overlay.set_ignore_cursor_events(false);
-            let _ = overlay.hide();
-        }
-    }
-}
+// ── Tauri Commands ─────────────────────────────────────────────────────────
 
 #[tauri::command]
 fn get_state(core: State<'_, Arc<SharedCore>>) -> DesktopAppState {
     core.snapshot()
-}
-
-fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("Refusing to open non-HTTP URL".to_string());
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        use std::path::Path;
-        use std::process::{Command, Stdio};
-
-        let appdir = std::env::var("APPDIR").ok();
-        let sanitize_colon_list = |var_name: &str| -> Option<String> {
-            let val = std::env::var(var_name).ok()?;
-            let cleaned: Vec<&str> = val
-                .split(':')
-                .filter(|seg| {
-                    !seg.is_empty()
-                        && !seg.contains("/.mount_")
-                        && appdir
-                            .as_deref()
-                            .map(|dir| !seg.starts_with(dir))
-                            .unwrap_or(true)
-                })
-                .collect();
-            if cleaned.is_empty() {
-                None
-            } else {
-                Some(cleaned.join(":"))
-            }
-        };
-
-        let clean_path = sanitize_colon_list("PATH");
-        let clean_xdg_data_dirs = sanitize_colon_list("XDG_DATA_DIRS");
-
-        let try_spawn = |bin: &str, args: &[&str]| -> bool {
-            let mut cmd = Command::new(bin);
-            cmd.args(args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-
-            // Strip AppImage runtime overrides so host xdg-open/browsers do not
-            // load bundled AppImage libraries and crash silently.
-            for var in [
-                "LD_LIBRARY_PATH",
-                "LD_PRELOAD",
-                "APPIMAGE",
-                "APPDIR",
-                "ARGV0",
-                "OWD",
-                "GIO_MODULE_DIR",
-                "GSETTINGS_SCHEMA_DIR",
-                "GTK_PATH",
-                "GTK_EXE_PREFIX",
-                "GTK_DATA_PREFIX",
-                "GTK_IM_MODULE_FILE",
-                "GDK_PIXBUF_MODULE_FILE",
-                "QT_PLUGIN_PATH",
-                "QML2_IMPORT_PATH",
-                "PYTHONPATH",
-                "PYTHONHOME",
-            ] {
-                cmd.env_remove(var);
-            }
-            if let Some(ref p) = clean_path {
-                cmd.env("PATH", p);
-            }
-            if let Some(ref dirs) = clean_xdg_data_dirs {
-                cmd.env("XDG_DATA_DIRS", dirs);
-            } else {
-                cmd.env_remove("XDG_DATA_DIRS");
-            }
-            cmd.spawn().is_ok()
-        };
-
-        if Path::new("/usr/bin/xdg-open").exists() && try_spawn("/usr/bin/xdg-open", &[url]) {
-            return Ok(());
-        }
-        if try_spawn("xdg-open", &[url]) {
-            return Ok(());
-        }
-        if Path::new("/usr/bin/gio").exists() && try_spawn("/usr/bin/gio", &["open", url]) {
-            return Ok(());
-        }
-    }
-
-    app.opener()
-        .open_url(url, None::<&str>)
-        .map_err(|e| format!("Could not open browser: {e}"))
 }
 
 #[tauri::command]
@@ -977,9 +677,7 @@ async fn sign_in(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<(),
             inner.pending_auth_url = Some(url.to_string());
         }
         core_for_open.emit_state(&app_for_open);
-        // Best-effort open; if no browser launcher exists, the Copy Sign-In Link
-        // fallback remains available in the UI while the loopback listener waits.
-        let _ = open_external_url(&app_for_open, url);
+        let _ = platform::open_external_url(&app_for_open, url);
         Ok(())
     })
     .await;
@@ -998,8 +696,6 @@ async fn sign_in(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<(),
         }
     };
 
-    // Persist in OS keychain off the async worker pool with a bounded timeout so a
-    // locked/unresponsive Linux secret service falls back to session-only sign-in.
     let keyring_note = match tokio::time::timeout(
         Duration::from_secs(5),
         save_credential_async(credential.clone()),
@@ -1028,7 +724,7 @@ async fn sign_in(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<(),
 async fn sign_out(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<(), String> {
     core.stop_stream();
     core.siren.silence();
-    let cred = {
+    let (cred, caps) = {
         let mut inner = core.lock_inner();
         inner.access_token = None;
         inner.wipes.clear();
@@ -1040,15 +736,14 @@ async fn sign_out(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Result<()
         inner.active_raid_banner = None;
         inner.connection_status = ConnectionStatus::SignedOut;
         inner.status_message = None;
-        inner.credential.take()
+        (inner.credential.take(), inner.caps)
     };
     clear_saved_credential_async().await;
     if let Some(c) = cred {
         sign_out_remote(&core.http, &c).await;
     }
     core.clear_all_toasts(&app);
-    let layer_shell = core.lock_inner().overlay_layer_shell;
-    sync_overlay_window(&app, false, true, layer_shell);
+    platform::sync_overlay_window(&app, caps, false, true);
     core.emit_state(&app);
     Ok(())
 }
@@ -1061,20 +756,21 @@ async fn refresh_wipes(app: AppHandle, core: State<'_, Arc<SharedCore>>) -> Resu
 
 #[tauri::command]
 fn select_wipe(app: AppHandle, core: State<'_, Arc<SharedCore>>, wipe_id: Option<String>) {
-    {
+    let caps = {
         let mut inner = core.lock_inner();
         inner.config.selected_wipe_id = wipe_id;
         inner.active_raid_banner = None;
-    }
+        inner.caps
+    };
     let shared = Arc::clone(core.inner());
     shared.persist_config();
     shared.restart_stream(&app);
     let snap = shared.snapshot();
-    sync_overlay_window(
+    platform::sync_overlay_window(
         &app,
+        caps,
         snap.signed_in && snap.selected_wipe_id.is_some() && snap.overlay_visible,
         snap.overlay_locked,
-        snap.overlay_layer_shell,
     );
     shared.emit_state(&app);
 }
@@ -1112,13 +808,39 @@ fn set_raid_alarm_config(
     core: State<'_, Arc<SharedCore>>,
     enabled: bool,
     volume: f32,
-    sound: RaidAlarmSound,
 ) {
     {
         let mut inner = core.lock_inner();
         inner.config.raid_alarm_enabled = enabled;
         inner.config.raid_siren_volume = volume.clamp(0.05, 1.0);
-        inner.config.raid_alarm_sound = sound;
+    }
+    core.inner().persist_config();
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+async fn pick_raid_alarm_sound(
+    app: AppHandle,
+    core: State<'_, Arc<SharedCore>>,
+) -> Result<Option<String>, String> {
+    let Some(path) = platform::pick_audio_file().await else {
+        return Ok(None);
+    };
+    validate_audio_file(&path)?;
+    {
+        let mut inner = core.lock_inner();
+        inner.config.raid_alarm_custom_path = Some(path.clone());
+    }
+    core.inner().persist_config();
+    core.emit_state(&app);
+    Ok(Some(path))
+}
+
+#[tauri::command]
+fn clear_raid_alarm_custom_sound(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
+    {
+        let mut inner = core.lock_inner();
+        inner.config.raid_alarm_custom_path = None;
     }
     core.inner().persist_config();
     core.emit_state(&app);
@@ -1126,19 +848,25 @@ fn set_raid_alarm_config(
 
 #[tauri::command]
 fn preview_raid_sound(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
-    let (sound, volume) = {
+    let (custom_path, volume) = {
         let inner = core.lock_inner();
-        (inner.config.raid_alarm_sound, inner.config.raid_siren_volume)
+        (
+            inner.config.raid_alarm_custom_path.clone(),
+            inner.config.raid_siren_volume,
+        )
     };
-    core.siren.play_raid_siren(sound, volume);
+    core.siren.play_raid_siren(custom_path, volume);
     core.emit_state(&app);
 }
 
 #[tauri::command]
 fn test_raid_alarm(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
-    let (sound, volume) = {
+    let (custom_path, volume) = {
         let inner = core.lock_inner();
-        (inner.config.raid_alarm_sound, inner.config.raid_siren_volume)
+        (
+            inner.config.raid_alarm_custom_path.clone(),
+            inner.config.raid_siren_volume,
+        )
     };
     core.inner().notify(
         &app,
@@ -1148,7 +876,7 @@ fn test_raid_alarm(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
         None,
         true,
     );
-    core.siren.play_raid_siren(sound, volume);
+    core.siren.play_raid_siren(custom_path, volume);
     core.emit_state(&app);
 }
 
@@ -1192,8 +920,28 @@ fn set_toast_duration(app: AppHandle, core: State<'_, Arc<SharedCore>>, seconds:
 }
 
 #[tauri::command]
-fn get_toasts(core: State<'_, Arc<SharedCore>>) -> Vec<DesktopToast> {
-    core.lock_inner().toasts.clone()
+fn set_toast_appearance(
+    app: AppHandle,
+    core: State<'_, Arc<SharedCore>>,
+    condensed: bool,
+    scale: f32,
+) {
+    let has_active_toasts = {
+        let mut inner = core.lock_inner();
+        inner.config.toast_condensed = condensed;
+        inner.config.toast_scale = scale.clamp(0.7, 1.5);
+        !inner.toasts.is_empty()
+    };
+    core.inner().persist_config();
+    if has_active_toasts {
+        core.sync_toast_window(&app);
+    }
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn get_toasts(core: State<'_, Arc<SharedCore>>) -> DesktopToastSnapshot {
+    core.toast_snapshot()
 }
 
 #[tauri::command]
@@ -1227,32 +975,32 @@ fn set_notifications_paused(app: AppHandle, core: State<'_, Arc<SharedCore>>, pa
 
 #[tauri::command]
 fn set_overlay_visible(app: AppHandle, core: State<'_, Arc<SharedCore>>, visible: bool) {
-    let (locked, layer_shell) = {
+    let (locked, caps) = {
         let mut inner = core.lock_inner();
         inner.config.overlay_visible = visible;
-        (inner.config.overlay_locked, inner.overlay_layer_shell)
+        (inner.config.overlay_locked, inner.caps)
     };
     core.inner().persist_config();
-    sync_overlay_window(&app, visible, locked, layer_shell);
+    platform::sync_overlay_window(&app, caps, visible, locked);
     core.emit_state(&app);
 }
 
 #[tauri::command]
 fn set_overlay_locked(app: AppHandle, core: State<'_, Arc<SharedCore>>, locked: bool) {
-    let (visible, layer_shell, config_snapshot) = {
+    let (visible, caps, config_snapshot) = {
         let mut inner = core.lock_inner();
         inner.config.overlay_locked = locked;
         (
             inner.config.overlay_visible,
-            inner.overlay_layer_shell,
+            inner.caps,
             inner.config.clone(),
         )
     };
     core.inner().persist_config();
     core.emit_state(&app);
-    sync_overlay_window(&app, visible, locked, layer_shell);
+    platform::sync_overlay_window(&app, caps, visible, locked);
     if visible {
-        apply_overlay_size_from_config(&app, &config_snapshot, layer_shell);
+        apply_overlay_size_from_config(&app, &config_snapshot, caps);
     }
 }
 
@@ -1263,38 +1011,27 @@ fn set_overlay_opacity(
     opacity: f32,
     text_opacity: f32,
 ) {
-    let (clamped_opacity, opaque_backdrop) = {
+    let (clamped_opacity, caps) = {
         let mut inner = core.lock_inner();
         inner.config.overlay_opacity = opacity.clamp(0.0, 1.0);
         inner.config.overlay_text_opacity = text_opacity.clamp(0.2, 1.0);
-        (inner.config.overlay_opacity, inner.overlay_opaque_backdrop)
+        (inner.config.overlay_opacity, inner.caps)
     };
-    #[cfg(target_os = "linux")]
-    if opaque_backdrop {
-        let app_clone = app.clone();
-        let win_alpha = clamped_opacity.clamp(0.25, 1.0) as f64;
-        let _ = app.run_on_main_thread(move || {
-            if let Some(ov) = app_clone.get_webview_window("overlay") {
-                wayland_layer::set_window_opacity(&ov, win_alpha);
-            }
-        });
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (clamped_opacity, opaque_backdrop);
+    platform::set_overlay_opacity(&app, caps, clamped_opacity);
     core.inner().persist_config();
     core.emit_state(&app);
 }
 
 #[tauri::command]
 fn set_overlay_scale(app: AppHandle, core: State<'_, Arc<SharedCore>>, scale: f32) {
-    let (config_snapshot, layer_shell) = {
+    let (config_snapshot, caps) = {
         let mut inner = core.lock_inner();
         inner.config.overlay_scale = scale.clamp(0.5, 2.0);
         inner.config.overlay_width = None;
         inner.config.overlay_height = None;
-        (inner.config.clone(), inner.overlay_layer_shell)
+        (inner.config.clone(), inner.caps)
     };
-    apply_overlay_size_from_config(&app, &config_snapshot, layer_shell);
+    apply_overlay_size_from_config(&app, &config_snapshot, caps);
     core.inner().persist_config();
     core.emit_state(&app);
 }
@@ -1309,19 +1046,18 @@ fn set_overlay_content(
     feed_enabled: bool,
     feed_slots: u8,
 ) {
-    let (config_snapshot, layer_shell) = {
+    let (config_snapshot, caps) = {
         let mut inner = core.lock_inner();
         inner.config.overlay_show_tracked = show_tracked;
         inner.config.overlay_show_server_pop = show_server_pop;
         inner.config.overlay_show_bm_premium = show_bm_premium;
         inner.config.overlay_feed_enabled = feed_enabled;
         inner.config.overlay_feed_slots = feed_slots.clamp(1, 10);
-        // Reset saved manual dimensions so the window fits the newly selected content cleanly.
         inner.config.overlay_width = None;
         inner.config.overlay_height = None;
-        (inner.config.clone(), inner.overlay_layer_shell)
+        (inner.config.clone(), inner.caps)
     };
-    apply_overlay_size_from_config(&app, &config_snapshot, layer_shell);
+    apply_overlay_size_from_config(&app, &config_snapshot, caps);
     core.inner().persist_config();
     core.emit_state(&app);
 }
@@ -1340,13 +1076,13 @@ fn refresh_monitors(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
 fn set_overlay_monitor(app: AppHandle, core: State<'_, Arc<SharedCore>>, monitor_id: String) {
     let monitors = discover_monitors(&app);
     let target = monitors.iter().find(|m| m.id == monitor_id).cloned();
-    let (layer_shell, next_pos) = {
+    let (caps, next_pos) = {
         let mut inner = core.lock_inner();
         inner.monitors = monitors;
-        let ls = inner.overlay_layer_shell;
+        let caps = inner.caps;
         let pos = if let Some(m) = &target {
             inner.config.overlay_monitor_id = Some(m.id.clone());
-            if ls {
+            if caps.overlay_layer_shell {
                 inner.config.overlay_x = Some(24);
                 inner.config.overlay_y = Some(24);
                 Some((24, 24))
@@ -1360,24 +1096,11 @@ fn set_overlay_monitor(app: AppHandle, core: State<'_, Arc<SharedCore>>, monitor
         } else {
             None
         };
-        (ls, pos)
+        (caps, pos)
     };
     if let (Some(m), Some((x, y))) = (target, next_pos) {
         core.inner().persist_config();
-        #[cfg(target_os = "linux")]
-        if layer_shell {
-            let app_clone = app.clone();
-            let mon_id = m.id.clone();
-            let _ = app.run_on_main_thread(move || {
-                if let Some(overlay) = app_clone.get_webview_window("overlay") {
-                    wayland_layer::set_window_monitor(&overlay, Some(&mon_id));
-                    wayland_layer::set_overlay_margins(&overlay, x, y);
-                }
-            });
-            core.emit_state(&app);
-            return;
-        }
-        apply_overlay_position(&app, layer_shell, x, y);
+        platform::set_overlay_monitor(&app, caps, &m.id, x, y);
     }
     core.emit_state(&app);
 }
@@ -1389,76 +1112,64 @@ async fn move_overlay_by(
     dx: i32,
     dy: i32,
 ) -> Result<(), String> {
-    let layer_shell = {
+    let (caps, preferred_monitor_id, cur_x, cur_y, win_w, win_h) = {
         let inner = core.lock_inner();
-        inner.overlay_layer_shell && !inner.config.overlay_locked
+        if !inner.caps.overlay_layer_shell || inner.config.overlay_locked {
+            return Ok(());
+        }
+        let (def_w, def_h) = compute_default_overlay_logical_size(&inner.config);
+        (
+            inner.caps,
+            inner.config.overlay_monitor_id.clone(),
+            inner.config.overlay_x.unwrap_or(24),
+            inner.config.overlay_y.unwrap_or(24),
+            inner
+                .config
+                .overlay_width
+                .map(|w| w as i32)
+                .unwrap_or(def_w.round() as i32),
+            inner
+                .config
+                .overlay_height
+                .map(|h| h as i32)
+                .unwrap_or(def_h.round() as i32),
+        )
     };
-    if !layer_shell {
-        return Ok(());
-    }
 
-    #[cfg(target_os = "linux")]
+    if let Some((next_x, next_y)) = platform::move_overlay_by(
+        &app,
+        caps,
+        preferred_monitor_id,
+        cur_x,
+        cur_y,
+        win_w,
+        win_h,
+        dx,
+        dy,
+    )
+    .await
     {
-        let core_clone = Arc::clone(core.inner());
-        let app_clone = app.clone();
-        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-        let _ = app.run_on_main_thread(move || {
-            if let Some(overlay) = app_clone.get_webview_window("overlay") {
-                let (preferred_monitor_id, cur_x, cur_y, win_w, win_h) = {
-                    let inner = core_clone.lock_inner();
-                    let (def_w, def_h) = compute_default_overlay_logical_size(&inner.config);
-                    let ow = inner
-                        .config
-                        .overlay_width
-                        .map(|w| w as i32)
-                        .unwrap_or(def_w.round() as i32);
-                    let oh = inner
-                        .config
-                        .overlay_height
-                        .map(|h| h as i32)
-                        .unwrap_or(def_h.round() as i32);
-                    (
-                        inner.config.overlay_monitor_id.clone(),
-                        inner.config.overlay_x.unwrap_or(24),
-                        inner.config.overlay_y.unwrap_or(24),
-                        ow,
-                        oh,
-                    )
-                };
-                let (max_x, max_y) =
-                    wayland_layer::monitor_logical_size(preferred_monitor_id.as_deref())
-                        .map(|(mw, mh)| ((mw - win_w).max(0), (mh - win_h).max(0)))
-                        .unwrap_or((3840, 2160));
-                let next_x = (cur_x + dx).clamp(0, max_x);
-                let next_y = (cur_y + dy).clamp(0, max_y);
-                wayland_layer::set_overlay_margins(&overlay, next_x, next_y);
-                {
-                    let mut inner = core_clone.lock_inner();
-                    inner.config.overlay_x = Some(next_x);
-                    inner.config.overlay_y = Some(next_y);
-                }
-                core_clone.schedule_geometry_save();
-                core_clone.emit_state(&app_clone);
-            }
-            let _ = tx.send(());
-        });
-        let _ = rx.await;
+        {
+            let mut inner = core.lock_inner();
+            inner.config.overlay_x = Some(next_x);
+            inner.config.overlay_y = Some(next_y);
+        }
+        core.inner().schedule_geometry_save();
+        core.emit_state(&app);
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (app, dx, dy);
     Ok(())
 }
 
 #[tauri::command]
 fn resize_overlay_by(app: AppHandle, core: State<'_, Arc<SharedCore>>, dw: i32, dh: i32) {
-    let (layer_shell, base_w, base_h, extra_h) = {
+    let (caps, base_w, base_h, extra_h) = {
         let inner = core.lock_inner();
-        if !inner.overlay_layer_shell || inner.config.overlay_locked {
+        if !inner.caps.overlay_layer_shell || inner.config.overlay_locked {
             return;
         }
         let (def_w, def_h) = compute_default_overlay_logical_size(&inner.config);
         (
-            inner.overlay_layer_shell,
+            inner.caps,
             inner
                 .config
                 .overlay_width
@@ -1472,31 +1183,11 @@ fn resize_overlay_by(app: AppHandle, core: State<'_, Arc<SharedCore>>, dw: i32, 
             overlay_unlock_strip_height(&inner.config) as i32,
         )
     };
-    if !layer_shell {
-        return;
-    }
 
-    let Some(_overlay) = app.get_webview_window("overlay") else {
-        return;
-    };
     let next_w = (base_w + dw).clamp(200, 720) as u32;
     let next_h = (base_h + dh).clamp(38, 900) as u32;
-    let live_h = next_h as i32 + extra_h;
-    #[cfg(target_os = "linux")]
-    {
-        let app_clone = app.clone();
-        let w = next_w as i32;
-        let _ = app.run_on_main_thread(move || {
-            if let Some(ov) = app_clone.get_webview_window("overlay") {
-                wayland_layer::set_layer_size(&ov, w, live_h);
-            }
-        });
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = _overlay.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
-        next_w as f64,
-        live_h as f64,
-    )));
+    let live_h = (next_h as i32 + extra_h) as f64;
+    platform::set_overlay_size(&app, caps, next_w as f64, live_h, false, false);
     {
         let mut inner = core.lock_inner();
         inner.config.overlay_width = Some(next_w);
@@ -1507,93 +1198,76 @@ fn resize_overlay_by(app: AppHandle, core: State<'_, Arc<SharedCore>>, dw: i32, 
 }
 
 #[tauri::command]
-fn set_overlay_position_pct(
+async fn set_overlay_position_pct(
     app: AppHandle,
     core: State<'_, Arc<SharedCore>>,
     x_pct: f32,
     y_pct: f32,
-) {
+) -> Result<(), String> {
     let x_pct = x_pct.clamp(0.0, 1.0);
     let y_pct = y_pct.clamp(0.0, 1.0);
-    let (layer_shell, preferred_monitor_id, monitors, config_snapshot) = {
+    let (caps, preferred_monitor_id, monitors, ow, oh) = {
         let inner = core.lock_inner();
+        let (def_w, def_h) = compute_default_overlay_logical_size(&inner.config);
         (
-            inner.overlay_layer_shell,
+            inner.caps,
             inner.config.overlay_monitor_id.clone(),
             inner.monitors.clone(),
-            inner.config.clone(),
+            inner
+                .config
+                .overlay_width
+                .map(|w| w as i32)
+                .unwrap_or(def_w.round() as i32),
+            inner
+                .config
+                .overlay_height
+                .map(|h| h as i32)
+                .unwrap_or(def_h.round() as i32),
         )
     };
-    let (def_w, def_h) = compute_default_overlay_logical_size(&config_snapshot);
-    let ow = config_snapshot
-        .overlay_width
-        .map(|w| w as i32)
-        .unwrap_or(def_w.round() as i32);
-    let oh = config_snapshot
-        .overlay_height
-        .map(|h| h as i32)
-        .unwrap_or(def_h.round() as i32);
 
-    #[cfg(target_os = "linux")]
-    if layer_shell {
-        let core_clone = Arc::clone(core.inner());
-        let app_clone = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let Some(overlay) = app_clone.get_webview_window("overlay") else {
-                return;
-            };
-            let (mw, mh) = wayland_layer::monitor_logical_size(preferred_monitor_id.as_deref())
-                .unwrap_or_else(|| {
-                    let (_, _, w, h) = active_monitor_bounds(&monitors, preferred_monitor_id.as_deref());
-                    (w, h)
-                });
-            let next_x = 12 + (((mw - ow - 24).max(0) as f32) * x_pct).round() as i32;
-            let next_y = 12 + (((mh - oh - 24).max(0) as f32) * y_pct).round() as i32;
-            wayland_layer::set_overlay_margins(&overlay, next_x, next_y);
-            {
-                let mut inner = core_clone.lock_inner();
-                inner.config.overlay_x = Some(next_x);
-                inner.config.overlay_y = Some(next_y);
-            }
-            core_clone.schedule_geometry_save();
-            core_clone.emit_state(&app_clone);
-        });
-        return;
-    }
+    let (next_x, next_y) = platform::set_overlay_position_pct(
+        &app,
+        caps,
+        preferred_monitor_id,
+        monitors,
+        ow,
+        oh,
+        x_pct,
+        y_pct,
+    )
+    .await;
 
-    let (mx, my, mw, mh) = active_monitor_bounds(&monitors, preferred_monitor_id.as_deref());
-    let next_x = mx + 12 + (((mw - ow - 24).max(0) as f32) * x_pct).round() as i32;
-    let next_y = my + 12 + (((mh - oh - 24).max(0) as f32) * y_pct).round() as i32;
     {
         let mut inner = core.lock_inner();
         inner.config.overlay_x = Some(next_x);
         inner.config.overlay_y = Some(next_y);
     }
-    apply_overlay_position(&app, layer_shell, next_x, next_y);
     core.inner().schedule_geometry_save();
     core.emit_state(&app);
+    Ok(())
 }
 
 #[tauri::command]
 fn set_overlay_width(app: AppHandle, core: State<'_, Arc<SharedCore>>, width: u32) {
     let clamped = width.clamp(200, 640);
-    let (config_snapshot, layer_shell) = {
+    let (config_snapshot, caps) = {
         let mut inner = core.lock_inner();
         let (_, def_h) = compute_default_overlay_logical_size(&inner.config);
         inner.config.overlay_width = Some(clamped);
         if inner.config.overlay_height.is_none() {
             inner.config.overlay_height = Some(def_h.round() as u32);
         }
-        (inner.config.clone(), inner.overlay_layer_shell)
+        (inner.config.clone(), inner.caps)
     };
-    apply_overlay_size_from_config(&app, &config_snapshot, layer_shell);
+    apply_overlay_size_from_config(&app, &config_snapshot, caps);
     core.inner().persist_config();
     core.emit_state(&app);
 }
 
 #[tauri::command]
 fn open_rustwatch_web(app: AppHandle) -> Result<(), String> {
-    open_external_url(&app, base_url())
+    platform::open_external_url(&app, base_url())
 }
 
 #[tauri::command]
@@ -1638,11 +1312,14 @@ pub fn run() {
             select_wipe,
             set_tracker_prefs,
             set_raid_alarm_config,
+            pick_raid_alarm_sound,
+            clear_raid_alarm_custom_sound,
             preview_raid_sound,
             test_raid_alarm,
             test_notification,
             set_notification_style,
             set_toast_duration,
+            set_toast_appearance,
             get_toasts,
             dismiss_toast,
             silence_raid_alarm,
@@ -1664,8 +1341,6 @@ pub fn run() {
             dismiss_update_error,
         ])
         .on_window_event(|window, event| {
-            // Closing the settings window hides to the system tray so raid alarms
-            // and login notifications keep running in the background.
             if window.label() == "main" || window.label() == "toasts" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
@@ -1677,7 +1352,7 @@ pub fn run() {
                         let core = window.state::<Arc<SharedCore>>();
                         let updated = {
                             let mut inner = core.lock_inner();
-                            if inner.overlay_layer_shell {
+                            if inner.caps.overlay_layer_shell {
                                 false
                             } else {
                                 inner.config.overlay_x = Some(pos.x);
@@ -1693,7 +1368,7 @@ pub fn run() {
                         let core = window.state::<Arc<SharedCore>>();
                         let updated = {
                             let mut inner = core.lock_inner();
-                            if !inner.config.overlay_locked && !inner.overlay_layer_shell {
+                            if !inner.config.overlay_locked && !inner.caps.overlay_layer_shell {
                                 inner.config.overlay_width = Some(size.width);
                                 inner.config.overlay_height = Some(size.height);
                                 true
@@ -1710,8 +1385,6 @@ pub fn run() {
             }
         })
         .setup(move |app| {
-            // If we just relaunched after a silent background auto-update, keep the
-            // settings window hidden in the tray so we do not steal focus from the game.
             let hide_main_once = {
                 let mut inner = startup_core.lock_inner();
                 if inner.config.start_hidden_once {
@@ -1723,8 +1396,6 @@ pub fn run() {
             };
             if hide_main_once {
                 startup_core.persist_config();
-            }
-            if hide_main_once {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.hide();
                 }
@@ -1738,12 +1409,15 @@ pub fn run() {
 
             let initial_paused = startup_core.lock_inner().config.notifications_paused;
             let show_item = MenuItem::with_id(app, "show", "Open Settings", true, None::<&str>)?;
-            let pause_item = CheckMenuItemBuilder::with_id("pause_notifications", "Pause Notifications")
-                .checked(initial_paused)
-                .build(app)?;
+            let pause_item =
+                CheckMenuItemBuilder::with_id("pause_notifications", "Pause Notifications")
+                    .checked(initial_paused)
+                    .build(app)?;
             app.manage(pause_item.clone());
-            let overlay_item = MenuItem::with_id(app, "toggle_overlay", "Toggle Overlay", true, None::<&str>)?;
-            let web_item = MenuItem::with_id(app, "open_web", "Open RustWatch", true, None::<&str>)?;
+            let overlay_item =
+                MenuItem::with_id(app, "toggle_overlay", "Toggle Overlay", true, None::<&str>)?;
+            let web_item =
+                MenuItem::with_id(app, "open_web", "Open RustWatch", true, None::<&str>)?;
             let update_item = MenuItem::with_id(
                 app,
                 "update_action",
@@ -1792,21 +1466,21 @@ pub fn run() {
                     }
                     "toggle_overlay" => {
                         let core = app.state::<Arc<SharedCore>>();
-                        let (visible, locked, layer_shell) = {
+                        let (visible, locked, caps) = {
                             let mut inner = core.lock_inner();
                             inner.config.overlay_visible = !inner.config.overlay_visible;
                             (
                                 inner.config.overlay_visible,
                                 inner.config.overlay_locked,
-                                inner.overlay_layer_shell,
+                                inner.caps,
                             )
                         };
                         core.inner().persist_config();
-                        sync_overlay_window(app, visible, locked, layer_shell);
+                        platform::sync_overlay_window(app, caps, visible, locked);
                         core.emit_state(app);
                     }
                     "open_web" => {
-                        let _ = open_external_url(app, base_url());
+                        let _ = platform::open_external_url(app, base_url());
                     }
                     "update_action" => {
                         let core = app.state::<Arc<SharedCore>>();
@@ -1834,7 +1508,9 @@ pub fn run() {
                     }
                     _ => {}
                 });
-            if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png")) {
+            if let Ok(icon) =
+                tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png"))
+            {
                 tray_builder = tray_builder.icon(icon);
             } else if let Some(icon) = app.default_window_icon() {
                 tray_builder = tray_builder.icon(icon.clone());
@@ -1842,51 +1518,25 @@ pub fn run() {
             let tray = tray_builder.build(app)?;
             app.manage(tray);
 
-            // Initialize native Wayland layer-shell (`Layer::Overlay`) on compositors
-            // that support `zwlr_layer_shell_v1` (e.g. Pop!_OS COSMIC, KDE, Hyprland)
-            // before either floating window is first shown.
-            #[cfg(target_os = "linux")]
-            let (overlay_layer_shell, toast_layer_shell, overlay_opaque_backdrop) = {
-                let opaque_backdrop = wayland_layer::needs_window_opacity_workaround();
-                let ov = app
-                    .get_webview_window("overlay")
-                    .map(|w| {
-                        wayland_layer::disable_webkit_partial_damage(&w);
-                        wayland_layer::attach_transparent_clear(&w);
-                        let is_ls = wayland_layer::init_overlay(&w);
-                        if opaque_backdrop {
-                            let alpha = startup_core
-                                .lock_inner()
-                                .config
-                                .overlay_opacity
-                                .clamp(0.25, 1.0) as f64;
-                            wayland_layer::set_window_opacity(&w, alpha);
-                        }
-                        is_ls
-                    })
-                    .unwrap_or(false);
-                let ts = app
-                    .get_webview_window("toasts")
-                    .map(|w| {
-                        wayland_layer::disable_webkit_partial_damage(&w);
-                        wayland_layer::attach_transparent_clear(&w);
-                        wayland_layer::init_toasts(&w)
-                    })
-                    .unwrap_or(false);
-                (ov, ts, opaque_backdrop)
+            let (initial_opacity, preferred_monitor_id) = {
+                let inner = startup_core.lock_inner();
+                (
+                    inner.config.overlay_opacity,
+                    inner.config.overlay_monitor_id.clone(),
+                )
             };
-            #[cfg(not(target_os = "linux"))]
-            let (overlay_layer_shell, toast_layer_shell, overlay_opaque_backdrop) =
-                (false, false, false);
+            let caps = platform::init_floating_windows(
+                app.handle(),
+                initial_opacity,
+                preferred_monitor_id.as_deref(),
+            );
 
             let monitors = discover_monitors(app.handle());
             let (saved_pos, config_snapshot) = {
                 let mut inner = startup_core.lock_inner();
-                inner.overlay_layer_shell = overlay_layer_shell;
-                inner.toast_layer_shell = toast_layer_shell;
-                inner.overlay_opaque_backdrop = overlay_opaque_backdrop;
+                inner.caps = caps;
                 inner.monitors = monitors.clone();
-                let pos = if overlay_layer_shell {
+                let pos = if caps.overlay_layer_shell {
                     Some((
                         inner.config.overlay_x.unwrap_or(24).max(0),
                         inner.config.overlay_y.unwrap_or(24).max(0),
@@ -1894,33 +1544,19 @@ pub fn run() {
                 } else if let (Some(x), Some(y)) = (inner.config.overlay_x, inner.config.overlay_y) {
                     Some((x, y))
                 } else if let Some(ref mid) = inner.config.overlay_monitor_id {
-                    monitors.iter().find(|m| &m.id == mid).map(|m| (m.x + 24, m.y + 24))
+                    monitors
+                        .iter()
+                        .find(|m| &m.id == mid)
+                        .map(|m| (m.x + 24, m.y + 24))
                 } else {
                     None
                 };
                 (pos, inner.config.clone())
             };
-            #[cfg(target_os = "linux")]
-            if overlay_layer_shell {
-                if let Some(overlay) = app.get_webview_window("overlay") {
-                    wayland_layer::set_window_monitor(
-                        &overlay,
-                        config_snapshot.overlay_monitor_id.as_deref(),
-                    );
-                }
-            }
-            #[cfg(target_os = "linux")]
-            if toast_layer_shell {
-                if let Some(toasts) = app.get_webview_window("toasts") {
-                    wayland_layer::set_window_monitor(
-                        &toasts,
-                        config_snapshot.overlay_monitor_id.as_deref(),
-                    );
-                }
-            }
-            apply_overlay_size_from_config(app.handle(), &config_snapshot, overlay_layer_shell);
+
+            apply_overlay_size_from_config(app.handle(), &config_snapshot, caps);
             if let Some((x, y)) = saved_pos {
-                apply_overlay_position(app.handle(), overlay_layer_shell, x, y);
+                platform::set_overlay_position(app.handle(), caps, x, y);
             }
 
             let handle = app.handle().clone();
@@ -1930,11 +1566,12 @@ pub fn run() {
                     let _ = fetch_wipes_internal(&handle, &boot_core).await;
                     boot_core.restart_stream(&handle);
                     let snap = boot_core.snapshot();
-                    sync_overlay_window(
+                    let caps = boot_core.lock_inner().caps;
+                    platform::sync_overlay_window(
                         &handle,
+                        caps,
                         snap.selected_wipe_id.is_some() && snap.overlay_visible,
                         snap.overlay_locked,
-                        snap.overlay_layer_shell,
                     );
                 }
             });

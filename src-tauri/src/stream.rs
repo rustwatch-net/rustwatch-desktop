@@ -1,7 +1,7 @@
 use crate::auth::{base_url, clear_saved_credential_async, refresh_access_token, RefreshError};
 use crate::state::{
     ActiveAlarmBanner, ConnectionStatus, DesktopFeedEvent, DesktopServerPop, DesktopTracker,
-    MemberStatus, RaidAlarmPayload, RaidAlarmSound, ToastKind, TrackerAlertPrefs,
+    MemberStatus, RaidAlarmPayload, ToastKind, TrackerAlertPrefs,
 };
 use crate::SharedCore;
 use futures_util::StreamExt;
@@ -247,7 +247,7 @@ async fn handle_sse_event(
                 // reconnect snapshots (e.g. after a 10m JWT refresh or transient
                 // disconnect) fire any newly triggered or bumped raid incidents.
                 let mut missed_alarms: Vec<RaidAlarmPayload> = Vec::new();
-                let (raid_enabled, volume, sound, incidents_updated) = {
+                let (raid_enabled, volume, custom_path, incidents_updated) = {
                     let mut inner = core.lock_inner();
                     inner.presence_known = snap.presence_known;
                     inner.trackers_available = snap.trackers_available;
@@ -288,7 +288,7 @@ async fn handle_sse_event(
                     (
                         inner.config.raid_alarm_enabled,
                         inner.config.raid_siren_volume,
-                        inner.config.raid_alarm_sound,
+                        inner.config.raid_alarm_custom_path.clone(),
                         incidents_updated,
                     )
                 };
@@ -299,7 +299,7 @@ async fn handle_sse_event(
                 core.emit_state(app);
                 if raid_enabled {
                     for alarm in &missed_alarms {
-                        fire_raid_alarm(app, core, alarm, sound, volume);
+                        fire_raid_alarm(app, core, alarm, custom_path.clone(), volume);
                     }
                 }
             }
@@ -390,7 +390,7 @@ async fn handle_sse_event(
         }
         "raid_alarm" => {
             if let Ok(ev) = serde_json::from_str::<RaidAlarmEvent>(data) {
-                let (is_new, should_fire, volume, sound) = {
+                let (is_new, should_fire, volume, custom_path) = {
                     let mut inner = core.lock_inner();
                     let is_new = inner.config.record_incident(
                         wipe_id,
@@ -410,7 +410,7 @@ async fn handle_sse_event(
                         is_new,
                         is_new && inner.config.raid_alarm_enabled,
                         inner.config.raid_siren_volume,
-                        inner.config.raid_alarm_sound,
+                        inner.config.raid_alarm_custom_path.clone(),
                     )
                 };
                 if is_new {
@@ -418,7 +418,7 @@ async fn handle_sse_event(
                 }
                 core.emit_state(app);
                 if should_fire {
-                    fire_raid_alarm(app, core, &ev.alarm, sound, volume);
+                    fire_raid_alarm(app, core, &ev.alarm, custom_path, volume);
                 }
             }
             false
@@ -486,7 +486,7 @@ fn fire_raid_alarm(
     app: &AppHandle,
     core: &Arc<SharedCore>,
     alarm: &RaidAlarmPayload,
-    sound: RaidAlarmSound,
+    custom_path: Option<String>,
     volume: f32,
 ) {
     core.notify(
@@ -497,7 +497,7 @@ fn fire_raid_alarm(
         None,
         true,
     );
-    core.siren.play_raid_siren(sound, volume);
+    core.siren.play_raid_siren(custom_path, volume);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.unminimize();

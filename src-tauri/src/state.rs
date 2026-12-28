@@ -23,19 +23,6 @@ pub enum ConnectionStatus {
     Degraded,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum RaidAlarmSound {
-    Klaxon,
-    HeavyHorn,
-    SirenSweep,
-    RadarPing,
-    SecurityPulse,
-    #[default]
-    #[serde(other)]
-    TacticalBeep,
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FeedEventType {
@@ -108,6 +95,14 @@ pub struct DesktopToast {
     pub tracker_name: Option<String>,
     pub critical: bool,
     pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopToastSnapshot {
+    pub toasts: Vec<DesktopToast>,
+    pub condensed: bool,
+    pub scale: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -234,6 +229,10 @@ fn default_toast_duration_secs() -> u8 {
     6
 }
 
+fn default_toast_scale() -> f32 {
+    1.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorInfo {
@@ -256,7 +255,7 @@ pub struct PersistedConfig {
     pub raid_alarm_enabled: bool,
     pub raid_siren_volume: f32,
     #[serde(default)]
-    pub raid_alarm_sound: RaidAlarmSound,
+    pub raid_alarm_custom_path: Option<String>,
     pub overlay_visible: bool,
     pub overlay_locked: bool,
     #[serde(default = "default_overlay_opacity")]
@@ -296,6 +295,12 @@ pub struct PersistedConfig {
     /// How long non-critical floating HUD toasts remain visible (seconds, 3..=30).
     #[serde(default = "default_toast_duration_secs")]
     pub toast_duration_secs: u8,
+    /// Compact single-line HUD toast layout to use less screen space.
+    #[serde(default)]
+    pub toast_condensed: bool,
+    /// Scale multiplier for floating HUD notifications (0.7..=1.5).
+    #[serde(default = "default_toast_scale")]
+    pub toast_scale: f32,
     /// Set right before a silent auto-update relaunch so the settings window stays hidden.
     #[serde(default)]
     pub start_hidden_once: bool,
@@ -308,7 +313,7 @@ impl Default for PersistedConfig {
             tracker_prefs_by_wipe: HashMap::new(),
             raid_alarm_enabled: true,
             raid_siren_volume: 0.8,
-            raid_alarm_sound: RaidAlarmSound::default(),
+            raid_alarm_custom_path: None,
             overlay_visible: true,
             overlay_locked: true,
             overlay_opacity: 0.88,
@@ -328,6 +333,8 @@ impl Default for PersistedConfig {
             notifications_paused: false,
             use_custom_toasts: true,
             toast_duration_secs: default_toast_duration_secs(),
+            toast_condensed: false,
+            toast_scale: default_toast_scale(),
             start_hidden_once: false,
         }
     }
@@ -408,7 +415,8 @@ pub struct DesktopAppState {
     pub tracker_prefs: HashMap<String, TrackerAlertPrefs>,
     pub raid_alarm_enabled: bool,
     pub raid_siren_volume: f32,
-    pub raid_alarm_sound: RaidAlarmSound,
+    pub raid_alarm_custom_path: Option<String>,
+    pub raid_alarm_custom_missing: bool,
     pub overlay_visible: bool,
     pub overlay_locked: bool,
     pub overlay_layer_shell: bool,
@@ -429,6 +437,8 @@ pub struct DesktopAppState {
     pub notifications_paused: bool,
     pub use_custom_toasts: bool,
     pub toast_duration_secs: u8,
+    pub toast_condensed: bool,
+    pub toast_scale: f32,
     pub unique_online_count: Option<usize>,
     pub server_players: Option<u32>,
     pub server_max_players: Option<u32>,

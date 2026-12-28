@@ -3,8 +3,16 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { DesktopAppState, DesktopUpdateState, TrackerAlertPrefs } from './types';
 
+type SettingsTab = 'wipe' | 'alerts' | 'overlay';
+
 function formatMegabytes(bytes: number): string {
     return (bytes / (1024 * 1024)).toFixed(1);
+}
+
+function audioFileLabel(path: string | null): string {
+    if (!path) return 'Air Raid Horn (Default)';
+    const parts = path.split(/[/\\]/);
+    return parts[parts.length - 1] || path;
 }
 
 const DEFAULT_UPDATE_STATE: DesktopUpdateState = {
@@ -23,15 +31,6 @@ const DEFAULT_PREFS: TrackerAlertPrefs = {
     notifyNameChange: true,
     showInOverlay: true,
 };
-
-const RAID_ALARM_SOUNDS: ReadonlyArray<{ id: string; label: string }> = [
-    { id: 'tactical_beep', label: 'Tactical Triple Beep' },
-    { id: 'klaxon', label: 'Bunker Klaxon' },
-    { id: 'heavy_horn', label: 'Air Raid Horn' },
-    { id: 'siren_sweep', label: 'Red Alert Siren' },
-    { id: 'radar_ping', label: 'Sonar Ping' },
-    { id: 'security_pulse', label: 'Security Pulse' },
-];
 
 const STATUS_LABELS: Record<DesktopAppState['connectionStatus'], string> = {
     signed_out: 'Signed Out',
@@ -79,6 +78,7 @@ function ToggleSwitch({
 
 export function SettingsApp() {
     const [state, setState] = useState<DesktopAppState | null>(null);
+    const [activeTab, setActiveTab] = useState<SettingsTab>('wipe');
     const [busy, setBusy] = useState(false);
     const [copiedLink, setCopiedLink] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -111,6 +111,8 @@ export function SettingsApp() {
 
     const activeTrackers = state.trackers.filter((t) => t.isActive);
     const useCustomToasts = state.useCustomToasts ?? true;
+    const toastCondensed = state.toastCondensed ?? false;
+    const toastScale = state.toastScale ?? 1;
     const update = state.update ?? DEFAULT_UPDATE_STATE;
     const updateBusy =
         update.status === 'checking' ||
@@ -198,16 +200,16 @@ export function SettingsApp() {
                         />
                     </div>
                     <span className="muted">
-                        {update.totalBytes
-                            ? (
-                                <>
-                                    <span className="rw-update-bytes tabular">
-                                        {`${formatMegabytes(update.downloadedBytes)} / ${formatMegabytes(update.totalBytes)} MB`}
-                                    </span>
-                                    {' · RustWatch stays live while downloading.'}
-                                </>
-                            )
-                            : 'Downloading signed release package...'}
+                        {update.totalBytes ? (
+                            <>
+                                <span className="rw-update-bytes tabular">
+                                    {`${formatMegabytes(update.downloadedBytes)} / ${formatMegabytes(update.totalBytes)} MB`}
+                                </span>
+                                {' · RustWatch stays live while downloading.'}
+                            </>
+                        ) : (
+                            'Downloading signed release package...'
+                        )}
                     </span>
                 </div>
             )}
@@ -368,635 +370,794 @@ export function SettingsApp() {
                 </section>
             ) : (
                 <>
-                    <section className="rw-section">
-                        <div className="rw-section-header">
-                            <h2 className="rw-section-title">Active Wipe</h2>
-                            <button
-                                type="button"
-                                className="btn btn-compact"
-                                disabled={busy}
-                                onClick={() => void runAction(() => invoke('refresh_wipes'))}
-                            >
-                                Refresh
-                            </button>
-                        </div>
-                        <div className="card">
-                            <select
-                                className="select"
-                                value={state.selectedWipeId ?? ''}
-                                onChange={(e) => {
-                                    const wipeId = e.target.value || null;
-                                    void runAction(() => invoke('select_wipe', { wipeId }));
-                                }}
-                            >
-                                <option value="">Select an active wipe...</option>
-                                {state.wipes.map((w) => (
-                                    <option key={w.id} value={w.id}>
-                                        {`${w.guildName ? `${w.guildName} — ` : ''}${w.name ?? `Wipe #${w.id}`}`}
-                                    </option>
-                                ))}
-                            </select>
-                            {state.selectedWipeId && (
-                                <div className="rw-wipe-metrics">
-                                    <span className="rw-metric-group tabular">
-                                        {state.presenceKnown && state.uniqueOnlineCount !== null
-                                            ? `${state.uniqueOnlineCount} tracked online`
-                                            : 'Presence unavailable'}
-                                        {state.serverPlayers !== null && state.serverMaxPlayers !== null
-                                            ? ` · ${state.serverPlayers}/${state.serverMaxPlayers}`
-                                            : ''}
-                                        {state.serverHiddenPlayers !== null
-                                            ? ` · BM+ ${state.serverHiddenPlayers}`
-                                            : ''}
-                                    </span>
-                                    <span className={state.alarmsAvailable ? 'rw-tag-live' : 'rw-tag-warn'}>
-                                        {state.alarmsAvailable ? 'Alarms live' : 'Alarms degraded'}
-                                    </span>
-                                </div>
-                            )}
-                        </div>
-                    </section>
-
-                    {state.selectedWipeId && (
-                        <section className="rw-section">
-                            <div className="rw-section-header">
-                                <h2 className="rw-section-title">Trackers</h2>
-                                <button
-                                    type="button"
-                                    className={
-                                        state.notificationsPaused
-                                            ? 'btn btn-danger btn-compact'
-                                            : 'btn btn-compact'
-                                    }
-                                    onClick={() =>
-                                        void invoke('set_notifications_paused', {
-                                            paused: !state.notificationsPaused,
-                                        })
-                                    }
-                                >
-                                    {state.notificationsPaused ? 'Paused · Resume' : 'Pause Alerts'}
-                                </button>
-                            </div>
-                            <div className="card card-flush">
-                                {state.notificationsPaused && (
-                                    <div className="rw-card-note rw-card-note-warn">
-                                        Tracker notifications are paused on this device (overlay still updates live).
-                                    </div>
-                                )}
-                                {activeTrackers.length === 0 ? (
-                                    <div className="rw-empty">No active trackers on this wipe.</div>
-                                ) : (
-                                    <div className="tracker-list">
-                                        {activeTrackers.map((tracker) => {
-                                            const prefs = state.trackerPrefs[tracker.id] ?? DEFAULT_PREFS;
-                                            const hasOnline = (tracker.onlineCount ?? 0) > 0;
-                                            return (
-                                                <div key={tracker.id} className="tracker-row">
-                                                    <div className="tracker-ident">
-                                                        <span className="tracker-name" title={tracker.name}>
-                                                            {tracker.name}
-                                                        </span>
-                                                        <span
-                                                            className={
-                                                                hasOnline
-                                                                    ? 'rw-count-badge rw-count-online tabular'
-                                                                    : 'rw-count-badge tabular'
-                                                            }
-                                                        >
-                                                            {tracker.onlineCount === null
-                                                                ? `--/${tracker.totalCount}`
-                                                                : `${tracker.onlineCount}/${tracker.totalCount}`}
-                                                        </span>
-                                                    </div>
-                                                    <div className="tracker-toggles">
-                                                        <label className="rw-chip-check">
-                                                            <input
-                                                                type="checkbox"
-                                                                checked={prefs.notifyOnline}
-                                                                onChange={(e) =>
-                                                                    void invoke('set_tracker_prefs', {
-                                                                        trackerId: tracker.id,
-                                                                        prefs: { ...prefs, notifyOnline: e.target.checked },
-                                                                    })
-                                                                }
-                                                            />
-                                                            <span>Online</span>
-                                                        </label>
-                                                        <label className="rw-chip-check">
-                                                            <input
-                                                                type="checkbox"
-                                                                checked={prefs.notifyOffline}
-                                                                onChange={(e) =>
-                                                                    void invoke('set_tracker_prefs', {
-                                                                        trackerId: tracker.id,
-                                                                        prefs: { ...prefs, notifyOffline: e.target.checked },
-                                                                    })
-                                                                }
-                                                            />
-                                                            <span>Offline</span>
-                                                        </label>
-                                                        <label className="rw-chip-check">
-                                                            <input
-                                                                type="checkbox"
-                                                                checked={prefs.notifyNameChange}
-                                                                onChange={(e) =>
-                                                                    void invoke('set_tracker_prefs', {
-                                                                        trackerId: tracker.id,
-                                                                        prefs: { ...prefs, notifyNameChange: e.target.checked },
-                                                                    })
-                                                                }
-                                                            />
-                                                            <span>Renames</span>
-                                                        </label>
-                                                        <label className="rw-chip-check">
-                                                            <input
-                                                                type="checkbox"
-                                                                checked={prefs.showInOverlay}
-                                                                onChange={(e) =>
-                                                                    void invoke('set_tracker_prefs', {
-                                                                        trackerId: tracker.id,
-                                                                        prefs: { ...prefs, showInOverlay: e.target.checked },
-                                                                    })
-                                                                }
-                                                            />
-                                                            <span>Overlay</span>
-                                                        </label>
-                                                    </div>
-                                                </div>
-                                            );
-                                        })}
-                                    </div>
-                                )}
-                            </div>
-                        </section>
-                    )}
-
-                    <section className="rw-section">
-                        <div className="rw-section-header">
-                            <h2 className="rw-section-title">Alerts & Raid Alarms</h2>
-                            <button
-                                type="button"
-                                className="btn btn-compact"
-                                onClick={() => void invoke('test_notification')}
-                            >
-                                Test Alert
-                            </button>
-                        </div>
-                        <div className="card">
-                            <ToggleSwitch
-                                checked={useCustomToasts}
-                                label="RustWatch HUD Notifications"
-                                hint="Themed bottom-right popups (turn off to use native OS notifications)."
-                                onChange={(checked) =>
-                                    void invoke('set_notification_style', {
-                                        useCustomToasts: checked,
-                                    })
-                                }
-                            />
-                            {useCustomToasts && (
-                                <label
-                                    className="rw-slider-row"
-                                    title="How long tracker popups stay on screen (raid alarms stay until silenced)"
-                                >
-                                    <span className="rw-slider-label">Display Time</span>
-                                    <input
-                                        type="range"
-                                        className="rw-range"
-                                        min={3}
-                                        max={30}
-                                        step={1}
-                                        value={state.toastDurationSecs ?? 6}
-                                        onChange={(e) =>
-                                            void invoke('set_toast_duration', {
-                                                seconds: Number(e.target.value),
-                                            })
-                                        }
-                                    />
-                                    <span className="rw-slider-val tabular">
-                                        {`${state.toastDurationSecs ?? 6}s`}
-                                    </span>
-                                </label>
-                            )}
-                            <div className="rw-divider" />
-                            <ToggleSwitch
-                                checked={state.raidAlarmEnabled}
-                                label="Sound Raid Siren When Rust Is Closed"
-                                hint="Plays directly through your audio device independently of Do Not Disturb."
-                                onChange={(checked) =>
-                                    void invoke('set_raid_alarm_config', {
-                                        enabled: checked,
-                                        volume: state.raidSirenVolume,
-                                        sound: state.raidAlarmSound ?? 'tactical_beep',
-                                    })
-                                }
-                            />
-                            <div className="row">
-                                <select
-                                    className="select"
-                                    aria-label="Raid alarm sound"
-                                    value={state.raidAlarmSound ?? 'tactical_beep'}
-                                    onChange={(e) =>
-                                        void invoke('set_raid_alarm_config', {
-                                            enabled: state.raidAlarmEnabled,
-                                            volume: state.raidSirenVolume,
-                                            sound: e.target.value,
-                                        })
-                                    }
-                                >
-                                    {RAID_ALARM_SOUNDS.map((opt) => (
-                                        <option key={opt.id} value={opt.id}>
-                                            {opt.label}
-                                        </option>
-                                    ))}
-                                </select>
-                                <button
-                                    type="button"
-                                    className="btn"
-                                    onClick={() => void invoke('preview_raid_sound')}
-                                >
-                                    Preview
-                                </button>
-                            </div>
-                            <label className="rw-slider-row">
-                                <span className="rw-slider-label">Siren Volume</span>
-                                <input
-                                    type="range"
-                                    className="rw-range"
-                                    min={0.1}
-                                    max={1}
-                                    step={0.05}
-                                    value={state.raidSirenVolume}
-                                    onChange={(e) =>
-                                        void invoke('set_raid_alarm_config', {
-                                            enabled: state.raidAlarmEnabled,
-                                            volume: Number(e.target.value),
-                                            sound: state.raidAlarmSound ?? 'tactical_beep',
-                                        })
-                                    }
+                    <nav className="rw-tabs" role="tablist" aria-label="Settings sections">
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={activeTab === 'wipe'}
+                            className={activeTab === 'wipe' ? 'rw-tab rw-tab-active' : 'rw-tab'}
+                            onClick={() => setActiveTab('wipe')}
+                        >
+                            <span>Wipe & Trackers</span>
+                            {state.notificationsPaused && (
+                                <span
+                                    className="rw-tab-dot rw-tab-dot-warn"
+                                    title="Tracker notifications are paused"
                                 />
-                                <span className="rw-slider-val tabular">
-                                    {`${Math.round(state.raidSirenVolume * 100)}%`}
-                                </span>
-                            </label>
-                            <div className="row">
-                                <button
-                                    type="button"
-                                    className="btn"
-                                    onClick={() => void invoke('test_raid_alarm')}
-                                >
-                                    Test Raid Alarm
-                                </button>
-                                {state.sirenPlaying && (
-                                    <button
-                                        type="button"
-                                        className="btn btn-danger"
-                                        onClick={() => void invoke('silence_raid_alarm')}
-                                    >
-                                        Silence on This Device
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-                    </section>
-
-                    <section className="rw-section">
-                        <div className="rw-section-header">
-                            <div className="rw-section-title-group">
-                                <h2 className="rw-section-title">Overlay</h2>
-                                {state.overlayVisible && !state.overlayLocked && (
-                                    <span className="rw-badge rw-badge-warn">Unlocked</span>
-                                )}
-                            </div>
-                            <button
-                                type="button"
-                                className="btn btn-compact"
-                                onClick={() => void invoke('refresh_monitors')}
-                            >
-                                Refresh Monitors
-                            </button>
-                        </div>
-                        <div className="card">
-                            <ToggleSwitch
-                                checked={state.overlayVisible}
-                                label="Show Overlay"
-                                hint="Floating HUD pinned above borderless and Wayland games."
-                                onChange={(checked) =>
-                                    void invoke('set_overlay_visible', { visible: checked })
-                                }
-                            />
-                            <ToggleSwitch
-                                checked={state.overlayLocked}
-                                disabled={!state.overlayVisible}
-                                title={
-                                    state.overlayVisible
-                                        ? undefined
-                                        : 'Show the overlay first to lock or unlock it'
-                                }
-                                label="Click-Through Lock"
-                                hint={
-                                    state.overlayLocked
-                                        ? 'Locked — mouse clicks pass through to your game.'
-                                        : 'Unlocked — drag the overlay or use the position controls below.'
-                                }
-                                onChange={(checked) =>
-                                    void invoke('set_overlay_locked', { locked: checked })
-                                }
-                            />
+                            )}
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={activeTab === 'alerts'}
+                            className={activeTab === 'alerts' ? 'rw-tab rw-tab-active' : 'rw-tab'}
+                            onClick={() => setActiveTab('alerts')}
+                        >
+                            <span>Alerts</span>
+                            {state.raidAlarmCustomMissing && (
+                                <span
+                                    className="rw-tab-dot rw-tab-dot-warn"
+                                    title="Custom siren file missing — using default"
+                                />
+                            )}
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={activeTab === 'overlay'}
+                            className={activeTab === 'overlay' ? 'rw-tab rw-tab-active' : 'rw-tab'}
+                            onClick={() => setActiveTab('overlay')}
+                        >
+                            <span>Overlay</span>
                             {state.overlayVisible && !state.overlayLocked && (
-                                <>
-                                    <div className="rw-divider" />
-                                    <div className="rw-position-section">
-                                        <span className="rw-sublabel">Position & Width</span>
-                                        <div className="rw-corner-grid">
-                                            <button
-                                                type="button"
-                                                className="btn btn-compact"
-                                                onClick={() =>
-                                                    void invoke('set_overlay_position_pct', { xPct: 0, yPct: 0 })
-                                                }
-                                            >
-                                                Top Left
-                                            </button>
-                                            <button
-                                                type="button"
-                                                className="btn btn-compact"
-                                                onClick={() =>
-                                                    void invoke('set_overlay_position_pct', { xPct: 1, yPct: 0 })
-                                                }
-                                            >
-                                                Top Right
-                                            </button>
-                                            <button
-                                                type="button"
-                                                className="btn btn-compact"
-                                                onClick={() =>
-                                                    void invoke('set_overlay_position_pct', { xPct: 0, yPct: 1 })
-                                                }
-                                            >
-                                                Bottom Left
-                                            </button>
-                                            <button
-                                                type="button"
-                                                className="btn btn-compact"
-                                                onClick={() =>
-                                                    void invoke('set_overlay_position_pct', { xPct: 1, yPct: 1 })
-                                                }
-                                            >
-                                                Bottom Right
-                                            </button>
-                                        </div>
-                                        <label className="rw-slider-row">
-                                            <span className="rw-slider-label">Horizontal</span>
-                                            <input
-                                                type="range"
-                                                className="rw-range"
-                                                min={0}
-                                                max={1}
-                                                step={0.01}
-                                                value={state.overlayPosXPct ?? 0}
-                                                onChange={(e) =>
-                                                    void invoke('set_overlay_position_pct', {
-                                                        xPct: Number(e.target.value),
-                                                        yPct: state.overlayPosYPct ?? 0,
-                                                    })
-                                                }
-                                            />
-                                            <span className="rw-slider-val tabular">
-                                                {`${Math.round((state.overlayPosXPct ?? 0) * 100)}%`}
-                                            </span>
-                                        </label>
-                                        <label className="rw-slider-row">
-                                            <span className="rw-slider-label">Vertical</span>
-                                            <input
-                                                type="range"
-                                                className="rw-range"
-                                                min={0}
-                                                max={1}
-                                                step={0.01}
-                                                value={state.overlayPosYPct ?? 0}
-                                                onChange={(e) =>
-                                                    void invoke('set_overlay_position_pct', {
-                                                        xPct: state.overlayPosXPct ?? 0,
-                                                        yPct: Number(e.target.value),
-                                                    })
-                                                }
-                                            />
-                                            <span className="rw-slider-val tabular">
-                                                {`${Math.round((state.overlayPosYPct ?? 0) * 100)}%`}
-                                            </span>
-                                        </label>
-                                        <label className="rw-slider-row">
-                                            <span className="rw-slider-label">Width</span>
-                                            <input
-                                                type="range"
-                                                className="rw-range"
-                                                min={200}
-                                                max={640}
-                                                step={10}
-                                                value={state.overlayWidthPx ?? 320}
-                                                onChange={(e) =>
-                                                    void invoke('set_overlay_width', {
-                                                        width: Number(e.target.value),
-                                                    })
-                                                }
-                                            />
-                                            <span className="rw-slider-val tabular">
-                                                {`${state.overlayWidthPx ?? 320}px`}
-                                            </span>
-                                        </label>
-                                    </div>
-                                </>
-                            )}
-                            <div className="rw-divider" />
-                            {state.monitors.length > 0 && (
-                                <select
-                                    className="select"
-                                    value={state.overlayMonitorId ?? ''}
-                                    onChange={(e) => {
-                                        if (e.target.value) {
-                                            void invoke('set_overlay_monitor', { monitorId: e.target.value });
-                                        }
-                                    }}
-                                >
-                                    <option value="">Select overlay monitor...</option>
-                                    {state.monitors.map((m) => (
-                                        <option key={m.id} value={m.id}>
-                                            {m.label}
-                                        </option>
-                                    ))}
-                                </select>
-                            )}
-                            <label className="rw-slider-row">
-                                <span className="rw-slider-label">Scale</span>
-                                <input
-                                    type="range"
-                                    className="rw-range"
-                                    min={0.5}
-                                    max={2}
-                                    step={0.05}
-                                    value={state.overlayScale ?? 1}
-                                    onChange={(e) =>
-                                        void invoke('set_overlay_scale', {
-                                            scale: Number(e.target.value),
-                                        })
-                                    }
+                                <span
+                                    className="rw-tab-dot rw-tab-dot-warn"
+                                    title="Overlay is unlocked for dragging"
                                 />
-                                <span className="rw-slider-val tabular">
-                                    {`${(state.overlayScale ?? 1).toFixed(2)}x`}
-                                    {Math.abs((state.overlayScale ?? 1) - 1) > 0.001 && (
+                            )}
+                        </button>
+                    </nav>
+
+                    <main className="rw-tab-panel" role="tabpanel">
+                        {activeTab === 'wipe' && (
+                            <>
+                                <section className="rw-section">
+                                    <div className="rw-section-header">
+                                        <h2 className="rw-section-title">Active Wipe</h2>
                                         <button
                                             type="button"
-                                            className="rw-inline-reset"
-                                            title="Reset scale to 1x"
-                                            onClick={(e) => {
-                                                e.preventDefault();
-                                                void invoke('set_overlay_scale', { scale: 1 });
+                                            className="btn btn-compact"
+                                            disabled={busy}
+                                            onClick={() => void runAction(() => invoke('refresh_wipes'))}
+                                        >
+                                            Refresh
+                                        </button>
+                                    </div>
+                                    <div className="card">
+                                        <select
+                                            className="select"
+                                            value={state.selectedWipeId ?? ''}
+                                            onChange={(e) => {
+                                                const wipeId = e.target.value || null;
+                                                void runAction(() => invoke('select_wipe', { wipeId }));
                                             }}
                                         >
-                                            1x
+                                            <option value="">Select an active wipe...</option>
+                                            {state.wipes.map((w) => (
+                                                <option key={w.id} value={w.id}>
+                                                    {`${w.guildName ? `${w.guildName} — ` : ''}${w.name ?? `Wipe #${w.id}`}`}
+                                                </option>
+                                            ))}
+                                        </select>
+                                        {state.selectedWipeId && (
+                                            <div className="rw-wipe-metrics">
+                                                <span className="rw-metric-group tabular">
+                                                    {state.presenceKnown && state.uniqueOnlineCount !== null
+                                                        ? `${state.uniqueOnlineCount} tracked online`
+                                                        : 'Presence unavailable'}
+                                                    {state.serverPlayers !== null && state.serverMaxPlayers !== null
+                                                        ? ` · ${state.serverPlayers}/${state.serverMaxPlayers}`
+                                                        : ''}
+                                                    {state.serverHiddenPlayers !== null
+                                                        ? ` · BM+ ${state.serverHiddenPlayers}`
+                                                        : ''}
+                                                </span>
+                                                <span className={state.alarmsAvailable ? 'rw-tag-live' : 'rw-tag-warn'}>
+                                                    {state.alarmsAvailable ? 'Alarms live' : 'Alarms degraded'}
+                                                </span>
+                                            </div>
+                                        )}
+                                    </div>
+                                </section>
+
+                                {state.selectedWipeId && (
+                                    <section className="rw-section">
+                                        <div className="rw-section-header">
+                                            <h2 className="rw-section-title">Trackers</h2>
+                                            <button
+                                                type="button"
+                                                className={
+                                                    state.notificationsPaused
+                                                        ? 'btn btn-danger btn-compact'
+                                                        : 'btn btn-compact'
+                                                }
+                                                onClick={() =>
+                                                    void invoke('set_notifications_paused', {
+                                                        paused: !state.notificationsPaused,
+                                                    })
+                                                }
+                                            >
+                                                {state.notificationsPaused ? 'Paused · Resume' : 'Pause Alerts'}
+                                            </button>
+                                        </div>
+                                        <div className="card card-flush">
+                                            {state.notificationsPaused && (
+                                                <div className="rw-card-note rw-card-note-warn">
+                                                    Tracker notifications are paused on this device (overlay still updates live).
+                                                </div>
+                                            )}
+                                            {activeTrackers.length === 0 ? (
+                                                <div className="rw-empty">No active trackers on this wipe.</div>
+                                            ) : (
+                                                <div className="tracker-list">
+                                                    {activeTrackers.map((tracker) => {
+                                                        const prefs = state.trackerPrefs[tracker.id] ?? DEFAULT_PREFS;
+                                                        const hasOnline = (tracker.onlineCount ?? 0) > 0;
+                                                        return (
+                                                            <div key={tracker.id} className="tracker-row">
+                                                                <div className="tracker-ident">
+                                                                    <span className="tracker-name" title={tracker.name}>
+                                                                        {tracker.name}
+                                                                    </span>
+                                                                    <span
+                                                                        className={
+                                                                            hasOnline
+                                                                                ? 'rw-count-badge rw-count-online tabular'
+                                                                                : 'rw-count-badge tabular'
+                                                                        }
+                                                                    >
+                                                                        {tracker.onlineCount === null
+                                                                            ? `--/${tracker.totalCount}`
+                                                                            : `${tracker.onlineCount}/${tracker.totalCount}`}
+                                                                    </span>
+                                                                </div>
+                                                                <div className="tracker-toggles">
+                                                                    <label className="rw-chip-check">
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            checked={prefs.notifyOnline}
+                                                                            onChange={(e) =>
+                                                                                void invoke('set_tracker_prefs', {
+                                                                                    trackerId: tracker.id,
+                                                                                    prefs: { ...prefs, notifyOnline: e.target.checked },
+                                                                                })
+                                                                            }
+                                                                        />
+                                                                        <span>Online</span>
+                                                                    </label>
+                                                                    <label className="rw-chip-check">
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            checked={prefs.notifyOffline}
+                                                                            onChange={(e) =>
+                                                                                void invoke('set_tracker_prefs', {
+                                                                                    trackerId: tracker.id,
+                                                                                    prefs: { ...prefs, notifyOffline: e.target.checked },
+                                                                                })
+                                                                            }
+                                                                        />
+                                                                        <span>Offline</span>
+                                                                    </label>
+                                                                    <label className="rw-chip-check">
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            checked={prefs.notifyNameChange}
+                                                                            onChange={(e) =>
+                                                                                void invoke('set_tracker_prefs', {
+                                                                                    trackerId: tracker.id,
+                                                                                    prefs: { ...prefs, notifyNameChange: e.target.checked },
+                                                                                })
+                                                                            }
+                                                                        />
+                                                                        <span>Renames</span>
+                                                                    </label>
+                                                                    <label className="rw-chip-check">
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            checked={prefs.showInOverlay}
+                                                                            onChange={(e) =>
+                                                                                void invoke('set_tracker_prefs', {
+                                                                                    trackerId: tracker.id,
+                                                                                    prefs: { ...prefs, showInOverlay: e.target.checked },
+                                                                                })
+                                                                            }
+                                                                        />
+                                                                        <span>Overlay</span>
+                                                                    </label>
+                                                                </div>
+                                                            </div>
+                                                        );
+                                                    })}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </section>
+                                )}
+                            </>
+                        )}
+
+                        {activeTab === 'alerts' && (
+                            <>
+                                <section className="rw-section">
+                                    <div className="rw-section-header">
+                                        <h2 className="rw-section-title">Notifications</h2>
+                                        <button
+                                            type="button"
+                                            className="btn btn-compact"
+                                            onClick={() => void invoke('test_notification')}
+                                        >
+                                            Test Alert
                                         </button>
-                                    )}
-                                </span>
-                            </label>
-                            <label className="rw-slider-row">
-                                <span className="rw-slider-label">Background</span>
-                                <input
-                                    type="range"
-                                    className="rw-range"
-                                    min={0}
-                                    max={1}
-                                    step={0.05}
-                                    value={state.overlayOpacity ?? 0.88}
-                                    onChange={(e) =>
-                                        void invoke('set_overlay_opacity', {
-                                            opacity: Number(e.target.value),
-                                            textOpacity: state.overlayTextOpacity ?? 1,
-                                        })
-                                    }
-                                />
-                                <span className="rw-slider-val tabular">
-                                    {`${Math.round((state.overlayOpacity ?? 0.88) * 100)}%`}
-                                </span>
-                            </label>
-                            <label className="rw-slider-row">
-                                <span className="rw-slider-label">Text</span>
-                                <input
-                                    type="range"
-                                    className="rw-range"
-                                    min={0.2}
-                                    max={1}
-                                    step={0.05}
-                                    value={state.overlayTextOpacity ?? 1}
-                                    onChange={(e) =>
-                                        void invoke('set_overlay_opacity', {
-                                            opacity: state.overlayOpacity ?? 0.88,
-                                            textOpacity: Number(e.target.value),
-                                        })
-                                    }
-                                />
-                                <span className="rw-slider-val tabular">
-                                    {`${Math.round((state.overlayTextOpacity ?? 1) * 100)}%`}
-                                </span>
-                            </label>
-                            <div className="rw-divider" />
-                            <div className="overlay-data-section">
-                                <span className="rw-sublabel">Overlay Data</span>
-                                <div className="overlay-data-grid">
-                                    <label className="check-item">
-                                        <input
-                                            type="checkbox"
-                                            className="rw-checkbox"
-                                            checked={state.overlayShowTracked ?? true}
-                                            onChange={(e) =>
-                                                void invoke('set_overlay_content', {
-                                                    showTracked: e.target.checked,
-                                                    showServerPop: state.overlayShowServerPop ?? true,
-                                                    showBmPremium: state.overlayShowBmPremium ?? true,
-                                                    feedEnabled: state.overlayFeedEnabled,
-                                                    feedSlots: state.overlayFeedSlots,
+                                    </div>
+                                    <div className="card">
+                                        <ToggleSwitch
+                                            checked={useCustomToasts}
+                                            label="RustWatch HUD Notifications"
+                                            hint="Themed bottom-right popups (turn off to use native OS notifications)."
+                                            onChange={(checked) =>
+                                                void invoke('set_notification_style', {
+                                                    useCustomToasts: checked,
                                                 })
                                             }
                                         />
-                                        <span>Tracked Online</span>
-                                    </label>
-                                    <label className="check-item">
-                                        <input
-                                            type="checkbox"
-                                            className="rw-checkbox"
-                                            checked={state.overlayShowServerPop ?? true}
-                                            onChange={(e) =>
-                                                void invoke('set_overlay_content', {
-                                                    showTracked: state.overlayShowTracked ?? true,
-                                                    showServerPop: e.target.checked,
-                                                    showBmPremium: state.overlayShowBmPremium ?? true,
-                                                    feedEnabled: state.overlayFeedEnabled,
-                                                    feedSlots: state.overlayFeedSlots,
+                                        {useCustomToasts && (
+                                            <>
+                                                <div className="rw-divider" />
+                                                <div className="rw-control-row">
+                                                    <span className="rw-slider-label">Notification Style</span>
+                                                    <div className="rw-segmented" role="group" aria-label="Notification style">
+                                                        <button
+                                                            type="button"
+                                                            className={!toastCondensed ? 'rw-seg-btn rw-seg-btn-active' : 'rw-seg-btn'}
+                                                            onClick={() =>
+                                                                void invoke('set_toast_appearance', {
+                                                                    condensed: false,
+                                                                    scale: toastScale,
+                                                                })
+                                                            }
+                                                        >
+                                                            Standard
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            className={toastCondensed ? 'rw-seg-btn rw-seg-btn-active' : 'rw-seg-btn'}
+                                                            onClick={() =>
+                                                                void invoke('set_toast_appearance', {
+                                                                    condensed: true,
+                                                                    scale: toastScale,
+                                                                })
+                                                            }
+                                                        >
+                                                            Condensed
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                                <label className="rw-slider-row">
+                                                    <span className="rw-slider-label">Notification Scale</span>
+                                                    <input
+                                                        type="range"
+                                                        className="rw-range"
+                                                        min={0.7}
+                                                        max={1.5}
+                                                        step={0.05}
+                                                        value={toastScale}
+                                                        onChange={(e) =>
+                                                            void invoke('set_toast_appearance', {
+                                                                condensed: toastCondensed,
+                                                                scale: Number(e.target.value),
+                                                            })
+                                                        }
+                                                    />
+                                                    <span className="rw-slider-val tabular">
+                                                        {`${toastScale.toFixed(2)}x`}
+                                                        {Math.abs(toastScale - 1) > 0.001 && (
+                                                            <button
+                                                                type="button"
+                                                                className="rw-inline-reset"
+                                                                title="Reset notification scale to 1x"
+                                                                onClick={(e) => {
+                                                                    e.preventDefault();
+                                                                    void invoke('set_toast_appearance', {
+                                                                        condensed: toastCondensed,
+                                                                        scale: 1,
+                                                                    });
+                                                                }}
+                                                            >
+                                                                1x
+                                                            </button>
+                                                        )}
+                                                    </span>
+                                                </label>
+                                                <label
+                                                    className="rw-slider-row"
+                                                    title="How long tracker popups stay on screen (raid alarms stay until silenced)"
+                                                >
+                                                    <span className="rw-slider-label">Display Time</span>
+                                                    <input
+                                                        type="range"
+                                                        className="rw-range"
+                                                        min={3}
+                                                        max={30}
+                                                        step={1}
+                                                        value={state.toastDurationSecs ?? 6}
+                                                        onChange={(e) =>
+                                                            void invoke('set_toast_duration', {
+                                                                seconds: Number(e.target.value),
+                                                            })
+                                                        }
+                                                    />
+                                                    <span className="rw-slider-val tabular">
+                                                        {`${state.toastDurationSecs ?? 6}s`}
+                                                    </span>
+                                                </label>
+                                            </>
+                                        )}
+                                    </div>
+                                </section>
+
+                                <section className="rw-section">
+                                    <div className="rw-section-header">
+                                        <h2 className="rw-section-title">Raid Siren</h2>
+                                        <button
+                                            type="button"
+                                            className="btn btn-compact"
+                                            onClick={() => void invoke('test_raid_alarm')}
+                                        >
+                                            Test Raid Alarm
+                                        </button>
+                                    </div>
+                                    <div className="card">
+                                        <ToggleSwitch
+                                            checked={state.raidAlarmEnabled}
+                                            label="Sound Raid Siren When Rust Is Closed"
+                                            hint="Plays directly through your audio device independently of Do Not Disturb."
+                                            onChange={(checked) =>
+                                                void invoke('set_raid_alarm_config', {
+                                                    enabled: checked,
+                                                    volume: state.raidSirenVolume,
                                                 })
                                             }
                                         />
-                                        <span>Server Population</span>
-                                    </label>
-                                    <label className="check-item">
-                                        <input
-                                            type="checkbox"
-                                            className="rw-checkbox"
-                                            checked={state.overlayShowBmPremium ?? true}
-                                            onChange={(e) =>
-                                                void invoke('set_overlay_content', {
-                                                    showTracked: state.overlayShowTracked ?? true,
-                                                    showServerPop: state.overlayShowServerPop ?? true,
-                                                    showBmPremium: e.target.checked,
-                                                    feedEnabled: state.overlayFeedEnabled,
-                                                    feedSlots: state.overlayFeedSlots,
-                                                })
-                                            }
-                                        />
-                                        <span>BM Premium (BM+)</span>
-                                    </label>
-                                    <label className="check-item">
-                                        <input
-                                            type="checkbox"
-                                            className="rw-checkbox"
-                                            checked={state.overlayFeedEnabled}
-                                            onChange={(e) =>
-                                                void invoke('set_overlay_content', {
-                                                    showTracked: state.overlayShowTracked ?? true,
-                                                    showServerPop: state.overlayShowServerPop ?? true,
-                                                    showBmPremium: state.overlayShowBmPremium ?? true,
-                                                    feedEnabled: e.target.checked,
-                                                    feedSlots: state.overlayFeedSlots,
-                                                })
-                                            }
-                                        />
-                                        <span>Live Player Feed</span>
-                                    </label>
+                                        <div className="rw-divider" />
+                                        <div className="rw-sound-picker">
+                                            <div className="rw-sound-row">
+                                                <span className="rw-slider-label">Alert Sound</span>
+                                                <span
+                                                    className={
+                                                        state.raidAlarmCustomMissing
+                                                            ? 'rw-sound-file rw-sound-file-warn'
+                                                            : 'rw-sound-file'
+                                                    }
+                                                    title={state.raidAlarmCustomPath ?? 'Built-in Air Raid Horn'}
+                                                >
+                                                    {audioFileLabel(state.raidAlarmCustomPath)}
+                                                </span>
+                                            </div>
+                                            {state.raidAlarmCustomMissing && (
+                                                <span className="rw-sound-missing">
+                                                    Custom audio file not found — automatically falling back to Air Raid Horn.
+                                                </span>
+                                            )}
+                                            <div className="rw-sound-actions">
+                                                <button
+                                                    type="button"
+                                                    className="btn btn-compact"
+                                                    disabled={busy}
+                                                    onClick={() =>
+                                                        void runAction(async () => {
+                                                            await invoke('pick_raid_alarm_sound');
+                                                        })
+                                                    }
+                                                >
+                                                    Choose Audio...
+                                                </button>
+                                                {state.raidAlarmCustomPath && (
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-ghost btn-compact"
+                                                        onClick={() =>
+                                                            void invoke('clear_raid_alarm_custom_sound')
+                                                        }
+                                                    >
+                                                        Use Default
+                                                    </button>
+                                                )}
+                                                <span className="rw-sound-actions-right">
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-compact"
+                                                        onClick={() => void invoke('preview_raid_sound')}
+                                                    >
+                                                        Preview
+                                                    </button>
+                                                    {state.sirenPlaying && (
+                                                        <button
+                                                            type="button"
+                                                            className="btn btn-danger btn-compact"
+                                                            onClick={() => void invoke('silence_raid_alarm')}
+                                                        >
+                                                            Silence
+                                                        </button>
+                                                    )}
+                                                </span>
+                                            </div>
+                                        </div>
+                                        <label className="rw-slider-row">
+                                            <span className="rw-slider-label">Siren Volume</span>
+                                            <input
+                                                type="range"
+                                                className="rw-range"
+                                                min={0.1}
+                                                max={1}
+                                                step={0.05}
+                                                value={state.raidSirenVolume}
+                                                onChange={(e) =>
+                                                    void invoke('set_raid_alarm_config', {
+                                                        enabled: state.raidAlarmEnabled,
+                                                        volume: Number(e.target.value),
+                                                    })
+                                                }
+                                            />
+                                            <span className="rw-slider-val tabular">
+                                                {`${Math.round(state.raidSirenVolume * 100)}%`}
+                                            </span>
+                                        </label>
+                                    </div>
+                                </section>
+                            </>
+                        )}
+
+                        {activeTab === 'overlay' && (
+                            <section className="rw-section">
+                                <div className="rw-section-header">
+                                    <div className="rw-section-title-group">
+                                        <h2 className="rw-section-title">Overlay HUD</h2>
+                                        {state.overlayVisible && !state.overlayLocked && (
+                                            <span className="rw-badge rw-badge-warn">Unlocked</span>
+                                        )}
+                                    </div>
+                                    <button
+                                        type="button"
+                                        className="btn btn-compact"
+                                        onClick={() => void invoke('refresh_monitors')}
+                                    >
+                                        Refresh Monitors
+                                    </button>
                                 </div>
-                            </div>
-                            {state.overlayFeedEnabled && (
-                                <label className="rw-slider-row">
-                                    <span className="rw-slider-label">Feed Slots</span>
-                                    <input
-                                        type="range"
-                                        className="rw-range"
-                                        min={1}
-                                        max={10}
-                                        step={1}
-                                        value={state.overlayFeedSlots}
-                                        onChange={(e) =>
-                                            void invoke('set_overlay_content', {
-                                                showTracked: state.overlayShowTracked ?? true,
-                                                showServerPop: state.overlayShowServerPop ?? true,
-                                                showBmPremium: state.overlayShowBmPremium ?? true,
-                                                feedEnabled: state.overlayFeedEnabled,
-                                                feedSlots: Number(e.target.value),
-                                            })
+                                <div className="card">
+                                    <ToggleSwitch
+                                        checked={state.overlayVisible}
+                                        label="Show Overlay"
+                                        hint="Floating HUD pinned above borderless and Wayland games."
+                                        onChange={(checked) =>
+                                            void invoke('set_overlay_visible', { visible: checked })
                                         }
                                     />
-                                    <span className="rw-slider-val tabular">{state.overlayFeedSlots}</span>
-                                </label>
-                            )}
-                        </div>
-                    </section>
+                                    <ToggleSwitch
+                                        checked={state.overlayLocked}
+                                        disabled={!state.overlayVisible}
+                                        title={
+                                            state.overlayVisible
+                                                ? undefined
+                                                : 'Show the overlay first to lock or unlock it'
+                                        }
+                                        label="Click-Through Lock"
+                                        hint={
+                                            state.overlayLocked
+                                                ? 'Locked — mouse clicks pass through to your game.'
+                                                : 'Unlocked — drag the overlay or use the position controls below.'
+                                        }
+                                        onChange={(checked) =>
+                                            void invoke('set_overlay_locked', { locked: checked })
+                                        }
+                                    />
+                                    {state.overlayVisible && !state.overlayLocked && (
+                                        <>
+                                            <div className="rw-divider" />
+                                            <div className="rw-position-section">
+                                                <span className="rw-sublabel">Position & Width</span>
+                                                <div className="rw-corner-grid">
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-compact"
+                                                        onClick={() =>
+                                                            void invoke('set_overlay_position_pct', { xPct: 0, yPct: 0 })
+                                                        }
+                                                    >
+                                                        Top Left
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-compact"
+                                                        onClick={() =>
+                                                            void invoke('set_overlay_position_pct', { xPct: 1, yPct: 0 })
+                                                        }
+                                                    >
+                                                        Top Right
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-compact"
+                                                        onClick={() =>
+                                                            void invoke('set_overlay_position_pct', { xPct: 0, yPct: 1 })
+                                                        }
+                                                    >
+                                                        Bottom Left
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-compact"
+                                                        onClick={() =>
+                                                            void invoke('set_overlay_position_pct', { xPct: 1, yPct: 1 })
+                                                        }
+                                                    >
+                                                        Bottom Right
+                                                    </button>
+                                                </div>
+                                                <label className="rw-slider-row">
+                                                    <span className="rw-slider-label">Horizontal</span>
+                                                    <input
+                                                        type="range"
+                                                        className="rw-range"
+                                                        min={0}
+                                                        max={1}
+                                                        step={0.01}
+                                                        value={state.overlayPosXPct ?? 0}
+                                                        onChange={(e) =>
+                                                            void invoke('set_overlay_position_pct', {
+                                                                xPct: Number(e.target.value),
+                                                                yPct: state.overlayPosYPct ?? 0,
+                                                            })
+                                                        }
+                                                    />
+                                                    <span className="rw-slider-val tabular">
+                                                        {`${Math.round((state.overlayPosXPct ?? 0) * 100)}%`}
+                                                    </span>
+                                                </label>
+                                                <label className="rw-slider-row">
+                                                    <span className="rw-slider-label">Vertical</span>
+                                                    <input
+                                                        type="range"
+                                                        className="rw-range"
+                                                        min={0}
+                                                        max={1}
+                                                        step={0.01}
+                                                        value={state.overlayPosYPct ?? 0}
+                                                        onChange={(e) =>
+                                                            void invoke('set_overlay_position_pct', {
+                                                                xPct: state.overlayPosXPct ?? 0,
+                                                                yPct: Number(e.target.value),
+                                                            })
+                                                        }
+                                                    />
+                                                    <span className="rw-slider-val tabular">
+                                                        {`${Math.round((state.overlayPosYPct ?? 0) * 100)}%`}
+                                                    </span>
+                                                </label>
+                                                <label className="rw-slider-row">
+                                                    <span className="rw-slider-label">Width</span>
+                                                    <input
+                                                        type="range"
+                                                        className="rw-range"
+                                                        min={200}
+                                                        max={640}
+                                                        step={10}
+                                                        value={state.overlayWidthPx ?? 320}
+                                                        onChange={(e) =>
+                                                            void invoke('set_overlay_width', {
+                                                                width: Number(e.target.value),
+                                                            })
+                                                        }
+                                                    />
+                                                    <span className="rw-slider-val tabular">
+                                                        {`${state.overlayWidthPx ?? 320}px`}
+                                                    </span>
+                                                </label>
+                                            </div>
+                                        </>
+                                    )}
+                                    <div className="rw-divider" />
+                                    {state.monitors.length > 0 && (
+                                        <select
+                                            className="select"
+                                            value={state.overlayMonitorId ?? ''}
+                                            onChange={(e) => {
+                                                if (e.target.value) {
+                                                    void invoke('set_overlay_monitor', { monitorId: e.target.value });
+                                                }
+                                            }}
+                                        >
+                                            <option value="">Select overlay monitor...</option>
+                                            {state.monitors.map((m) => (
+                                                <option key={m.id} value={m.id}>
+                                                    {m.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    )}
+                                    <label className="rw-slider-row">
+                                        <span className="rw-slider-label">Overlay Scale</span>
+                                        <input
+                                            type="range"
+                                            className="rw-range"
+                                            min={0.5}
+                                            max={2}
+                                            step={0.05}
+                                            value={state.overlayScale ?? 1}
+                                            onChange={(e) =>
+                                                void invoke('set_overlay_scale', {
+                                                    scale: Number(e.target.value),
+                                                })
+                                            }
+                                        />
+                                        <span className="rw-slider-val tabular">
+                                            {`${(state.overlayScale ?? 1).toFixed(2)}x`}
+                                            {Math.abs((state.overlayScale ?? 1) - 1) > 0.001 && (
+                                                <button
+                                                    type="button"
+                                                    className="rw-inline-reset"
+                                                    title="Reset scale to 1x"
+                                                    onClick={(e) => {
+                                                        e.preventDefault();
+                                                        void invoke('set_overlay_scale', { scale: 1 });
+                                                    }}
+                                                >
+                                                    1x
+                                                </button>
+                                            )}
+                                        </span>
+                                    </label>
+                                    <label className="rw-slider-row">
+                                        <span className="rw-slider-label">Background Opacity</span>
+                                        <input
+                                            type="range"
+                                            className="rw-range"
+                                            min={0}
+                                            max={1}
+                                            step={0.05}
+                                            value={state.overlayOpacity ?? 0.88}
+                                            onChange={(e) =>
+                                                void invoke('set_overlay_opacity', {
+                                                    opacity: Number(e.target.value),
+                                                    textOpacity: state.overlayTextOpacity ?? 1,
+                                                })
+                                            }
+                                        />
+                                        <span className="rw-slider-val tabular">
+                                            {`${Math.round((state.overlayOpacity ?? 0.88) * 100)}%`}
+                                        </span>
+                                    </label>
+                                    <label className="rw-slider-row">
+                                        <span className="rw-slider-label">Text Opacity</span>
+                                        <input
+                                            type="range"
+                                            className="rw-range"
+                                            min={0.2}
+                                            max={1}
+                                            step={0.05}
+                                            value={state.overlayTextOpacity ?? 1}
+                                            onChange={(e) =>
+                                                void invoke('set_overlay_opacity', {
+                                                    opacity: state.overlayOpacity ?? 0.88,
+                                                    textOpacity: Number(e.target.value),
+                                                })
+                                            }
+                                        />
+                                        <span className="rw-slider-val tabular">
+                                            {`${Math.round((state.overlayTextOpacity ?? 1) * 100)}%`}
+                                        </span>
+                                    </label>
+                                    <div className="rw-divider" />
+                                    <div className="overlay-data-section">
+                                        <span className="rw-sublabel">Overlay Data</span>
+                                        <div className="overlay-data-grid">
+                                            <label className="check-item">
+                                                <input
+                                                    type="checkbox"
+                                                    className="rw-checkbox"
+                                                    checked={state.overlayShowTracked ?? true}
+                                                    onChange={(e) =>
+                                                        void invoke('set_overlay_content', {
+                                                            showTracked: e.target.checked,
+                                                            showServerPop: state.overlayShowServerPop ?? true,
+                                                            showBmPremium: state.overlayShowBmPremium ?? true,
+                                                            feedEnabled: state.overlayFeedEnabled,
+                                                            feedSlots: state.overlayFeedSlots,
+                                                        })
+                                                    }
+                                                />
+                                                <span>Tracked Online</span>
+                                            </label>
+                                            <label className="check-item">
+                                                <input
+                                                    type="checkbox"
+                                                    className="rw-checkbox"
+                                                    checked={state.overlayShowServerPop ?? true}
+                                                    onChange={(e) =>
+                                                        void invoke('set_overlay_content', {
+                                                            showTracked: state.overlayShowTracked ?? true,
+                                                            showServerPop: e.target.checked,
+                                                            showBmPremium: state.overlayShowBmPremium ?? true,
+                                                            feedEnabled: state.overlayFeedEnabled,
+                                                            feedSlots: state.overlayFeedSlots,
+                                                        })
+                                                    }
+                                                />
+                                                <span>Server Population</span>
+                                            </label>
+                                            <label className="check-item">
+                                                <input
+                                                    type="checkbox"
+                                                    className="rw-checkbox"
+                                                    checked={state.overlayShowBmPremium ?? true}
+                                                    onChange={(e) =>
+                                                        void invoke('set_overlay_content', {
+                                                            showTracked: state.overlayShowTracked ?? true,
+                                                            showServerPop: state.overlayShowServerPop ?? true,
+                                                            showBmPremium: e.target.checked,
+                                                            feedEnabled: state.overlayFeedEnabled,
+                                                            feedSlots: state.overlayFeedSlots,
+                                                        })
+                                                    }
+                                                />
+                                                <span>BM Premium (BM+)</span>
+                                            </label>
+                                            <label className="check-item">
+                                                <input
+                                                    type="checkbox"
+                                                    className="rw-checkbox"
+                                                    checked={state.overlayFeedEnabled}
+                                                    onChange={(e) =>
+                                                        void invoke('set_overlay_content', {
+                                                            showTracked: state.overlayShowTracked ?? true,
+                                                            showServerPop: state.overlayShowServerPop ?? true,
+                                                            showBmPremium: state.overlayShowBmPremium ?? true,
+                                                            feedEnabled: e.target.checked,
+                                                            feedSlots: state.overlayFeedSlots,
+                                                        })
+                                                    }
+                                                />
+                                                <span>Live Player Feed</span>
+                                            </label>
+                                        </div>
+                                    </div>
+                                    {state.overlayFeedEnabled && (
+                                        <label className="rw-slider-row">
+                                            <span className="rw-slider-label">Feed Slots</span>
+                                            <input
+                                                type="range"
+                                                className="rw-range"
+                                                min={1}
+                                                max={10}
+                                                step={1}
+                                                value={state.overlayFeedSlots}
+                                                onChange={(e) =>
+                                                    void invoke('set_overlay_content', {
+                                                        showTracked: state.overlayShowTracked ?? true,
+                                                        showServerPop: state.overlayShowServerPop ?? true,
+                                                        showBmPremium: state.overlayShowBmPremium ?? true,
+                                                        feedEnabled: state.overlayFeedEnabled,
+                                                        feedSlots: Number(e.target.value),
+                                                    })
+                                                }
+                                            />
+                                            <span className="rw-slider-val tabular">{state.overlayFeedSlots}</span>
+                                        </label>
+                                    )}
+                                </div>
+                            </section>
+                        )}
+                    </main>
 
                     <footer className="rw-footer">
                         <button

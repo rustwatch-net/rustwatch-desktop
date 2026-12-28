@@ -27,7 +27,8 @@ futures-util = "0.3"
 sha2 = "0.10"
 base64 = "0.22"
 rand = "0.8"
-rodio = { version = "0.20", default-features = false }
+rodio = { version = "0.20", default-features = false, features = ["wav", "mp3", "vorbis", "flac"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 url = "2"
 hostname = "0.4"
 dirs = "6"
