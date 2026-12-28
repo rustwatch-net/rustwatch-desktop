@@ -12,6 +12,7 @@
 //! portable across X11, GNOME Wayland, and Linux distributions where
 //! `libgtk-layer-shell0` is not installed.
 
+use gdk::prelude::MonitorExt;
 use gtk::glib::object::ObjectType;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::OnceLock;
