@@ -1,8 +1,8 @@
 [package]
 name = "rustwatch-desktop"
 version = "0.2.4"
-description = "Source-available cross-platform RustWatch Desktop companion"
-license-file = "../LICENSE"
+description = "Open-source cross-platform RustWatch Desktop companion"
+license = "AGPL-3.0-only"
 publish = false
 edition = "2021"
 

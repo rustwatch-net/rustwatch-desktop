@@ -1,6 +1,6 @@
 # RustWatch Desktop
 
-Source-available, cross-platform desktop companion for [RustWatch](https://rustwatch.net) (Windows, macOS, and Linux X11/Wayland).
+Open-source, cross-platform desktop companion for [RustWatch](https://rustwatch.net) (Windows, macOS, and Linux X11/Wayland).
 
 ## Download
 Download the latest prebuilt installer from [**GitHub Releases**](https://github.com/rustwatch-net/rustwatch-desktop/releases/latest):
@@ -50,5 +50,8 @@ Release builds automatically enable silent background updates (checks `latest.js
 ## Mirror & Bug Reports
 This GitHub repository is a read-only mirror of `main` used for public source inspection and prebuilt releases. Bug reports and feedback are welcome in [GitHub Issues](https://github.com/rustwatch-net/rustwatch-desktop/issues); pull requests are not accepted on this mirror.
 
+## Code Signing
+See [CODE_SIGNING_POLICY.md](./CODE_SIGNING_POLICY.md). Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (pending enrollment for official Windows release builds).
+
 ## License
-Copyright (c) 2026 RustWatch. Licensed under the [PolyForm Strict License 1.0.0](./LICENSE) (source-available, noncommercial, no changes or redistribution). This source code is published so users can inspect it and build unmodified copies for personal use with RustWatch.
+Copyright (c) 2026 RustWatch. Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0-only)](./LICENSE).

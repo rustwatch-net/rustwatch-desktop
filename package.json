@@ -3,8 +3,8 @@
   "version": "0.2.4",
   "private": true,
   "type": "module",
-  "license": "SEE LICENSE IN LICENSE",
-  "description": "Source-available cross-platform RustWatch Desktop companion (tray, overlay, tracker notifications, and raid alarm siren).",
+  "license": "AGPL-3.0-only",
+  "description": "Open-source cross-platform RustWatch Desktop companion (tray, overlay, tracker notifications, and raid alarm siren).",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
