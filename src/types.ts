@@ -133,7 +133,6 @@ export interface DesktopAppState {
     overlayVisible: boolean;
     overlayLocked: boolean;
     overlayLayerShell: boolean;
-    overlayOpaqueBackdrop: boolean;
     overlayPosXPct: number;
     overlayPosYPct: number;
     overlayWidthPx: number;

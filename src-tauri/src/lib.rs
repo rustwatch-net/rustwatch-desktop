@@ -304,7 +304,6 @@ impl SharedCore {
             overlay_visible: inner.config.overlay_visible,
             overlay_locked: inner.config.overlay_locked,
             overlay_layer_shell: inner.caps.overlay_layer_shell,
-            overlay_opaque_backdrop: inner.caps.overlay_opaque_backdrop,
             overlay_pos_x_pct: pos_x_pct,
             overlay_pos_y_pct: pos_y_pct,
             overlay_width_px: inner.config.overlay_width.unwrap_or_else(|| {
@@ -1287,13 +1286,11 @@ fn set_overlay_opacity(
     opacity: f32,
     text_opacity: f32,
 ) {
-    let (clamped_opacity, caps) = {
+    {
         let mut inner = core.lock_inner();
         inner.config.overlay_opacity = opacity.clamp(0.0, 1.0);
         inner.config.overlay_text_opacity = text_opacity.clamp(0.2, 1.0);
-        (inner.config.overlay_opacity, inner.caps)
-    };
-    platform::set_overlay_opacity(&app, caps, clamped_opacity);
+    }
     core.inner().persist_config();
     core.emit_state(&app);
 }
@@ -1932,18 +1929,9 @@ pub fn run() {
             let tray = tray_builder.build(app)?;
             app.manage(tray);
 
-            let (initial_opacity, preferred_monitor_id) = {
-                let inner = startup_core.lock_inner();
-                (
-                    inner.config.overlay_opacity,
-                    inner.config.overlay_monitor_id.clone(),
-                )
-            };
-            let caps = platform::init_floating_windows(
-                app.handle(),
-                initial_opacity,
-                preferred_monitor_id.as_deref(),
-            );
+            let preferred_monitor_id = startup_core.lock_inner().config.overlay_monitor_id.clone();
+            let caps =
+                platform::init_floating_windows(app.handle(), preferred_monitor_id.as_deref());
 
             let monitors = discover_monitors(app.handle());
             let (saved_pos, config_snapshot) = {

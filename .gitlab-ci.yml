@@ -11,6 +11,7 @@ variables:
   DEBIAN_FRONTEND: noninteractive
   NODE_VERSION: "22.14.0"
   CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
+  RUSTUP_HOME: "$CI_PROJECT_DIR/.rustup"
   XWIN_CACHE_DIR: "$CI_PROJECT_DIR/.cache/xwin"
   NPM_CONFIG_CACHE: "$CI_PROJECT_DIR/.npm"
   # Docker runners typically lack FUSE; extract linuxdeploy instead of mounting.
@@ -32,9 +33,10 @@ variables:
     - npm ci
 
 build-linux:
-  extends: .tauri_base
+  image: ubuntu:24.04
+  stage: build
   cache:
-    key: "tauri-linux-bookworm-v1"
+    key: "tauri-linux-ubuntu2404-v1"
     paths:
       - .cache/node-v22.14.0-linux-x64/
       - .npm/
@@ -42,10 +44,27 @@ build-linux:
       - .cargo/registry/cache/
       - .cargo/registry/index/
       - .cargo/git/db/
+      - .rustup/
       - src-tauri/target/
-  script:
+  before_script:
     - apt-get update
-    - apt-get install -y --no-install-recommends file libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libasound2-dev libdbus-1-dev libsecret-1-dev libgtk-layer-shell0
+    - apt-get install -y --no-install-recommends ca-certificates curl xz-utils build-essential pkg-config libssl-dev file libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libasound2-dev libdbus-1-dev libsecret-1-dev libgtk-layer-shell0
+    - |
+      NODE_DIR="$CI_PROJECT_DIR/.cache/node-v${NODE_VERSION}-linux-x64"
+      if [ ! -x "$NODE_DIR/bin/node" ]; then
+        mkdir -p "$CI_PROJECT_DIR/.cache"
+        curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+          | tar -xJ -C "$CI_PROJECT_DIR/.cache"
+      fi
+      export PATH="$NODE_DIR/bin:$CARGO_HOME/bin:$PATH"
+      if ! command -v cargo >/dev/null 2>&1; then
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+      fi
+    - node --version && npm --version && rustc --version && cargo --version
+    - dpkg-query -W -f='WebKitGTK: ${Package} ${Version}\n' libwebkit2gtk-4.1-0
+    - npm ci
+  script:
+    - export PATH="$CI_PROJECT_DIR/.cache/node-v${NODE_VERSION}-linux-x64/bin:$CARGO_HOME/bin:$PATH"
     - rm -rf src-tauri/target/release/bundle/
     - |
       LAYER_SO="/usr/lib/x86_64-linux-gnu/libgtk-layer-shell.so.0"

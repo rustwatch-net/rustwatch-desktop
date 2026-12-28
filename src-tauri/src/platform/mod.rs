@@ -24,9 +24,6 @@ pub struct PlatformCaps {
     pub overlay_layer_shell: bool,
     /// True when floating toasts run as a Wayland `wlr-layer-shell` `Layer::Overlay`.
     pub toast_layer_shell: bool,
-    /// True on WebKitGTK `< 2.52`, where transparent CSS smears frames and
-    /// translucency is delegated to the GTK/Wayland compositor instead.
-    pub overlay_opaque_backdrop: bool,
 }
 
 /// Process-wide environment setup run before GTK/WebKit initializes.
@@ -36,17 +33,8 @@ pub fn init_process_env() {
 
 /// Initializes floating windows (`overlay` and `toasts`) on the main thread
 /// before either is first shown, returning discovered runtime capabilities.
-pub fn init_floating_windows(
-    app: &AppHandle,
-    initial_overlay_opacity: f32,
-    preferred_monitor_id: Option<&str>,
-) -> PlatformCaps {
-    imp::init_floating_windows(app, initial_overlay_opacity, preferred_monitor_id)
-}
-
-/// Updates compositor-level overlay window opacity when `overlay_opaque_backdrop` is active.
-pub fn set_overlay_opacity(app: &AppHandle, caps: PlatformCaps, opacity: f32) {
-    imp::set_overlay_opacity(app, caps, opacity);
+pub fn init_floating_windows(app: &AppHandle, preferred_monitor_id: Option<&str>) -> PlatformCaps {
+    imp::init_floating_windows(app, preferred_monitor_id)
 }
 
 /// Moves the overlay window to `(x, y)` (layer-shell margins on Wayland,

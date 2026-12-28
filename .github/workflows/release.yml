@@ -78,7 +78,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: ubuntu-22.04
+          - platform: ubuntu-24.04
             args: ""
           - platform: windows-latest
             args: ""
@@ -103,7 +103,7 @@ jobs:
           workspaces: "./src-tauri -> target"
 
       - name: Install Linux Tauri dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-24.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libasound2-dev libdbus-1-dev libsecret-1-dev libgtk-layer-shell0
@@ -134,7 +134,7 @@ jobs:
               };
             }
             const layerSo = "/usr/lib/x86_64-linux-gnu/libgtk-layer-shell.so.0";
-            if (process.env.MATRIX_PLATFORM === "ubuntu-22.04" && fs.existsSync(layerSo)) {
+            if (process.env.MATRIX_PLATFORM === "ubuntu-24.04" && fs.existsSync(layerSo)) {
               cfg.bundle.linux = {
                 appimage: {
                   files: {

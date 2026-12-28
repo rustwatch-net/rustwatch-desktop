@@ -465,7 +465,6 @@ pub struct DesktopAppState {
     pub overlay_visible: bool,
     pub overlay_locked: bool,
     pub overlay_layer_shell: bool,
-    pub overlay_opaque_backdrop: bool,
     pub overlay_pos_x_pct: f32,
     pub overlay_pos_y_pct: f32,
     pub overlay_width_px: u32,

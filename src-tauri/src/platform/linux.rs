@@ -247,29 +247,6 @@ fn disable_webkit_partial_damage(win: &WebviewWindow) {
     });
 }
 
-fn needs_window_opacity_workaround() -> bool {
-    unsafe {
-        type VersionFn = unsafe extern "C" fn() -> u32;
-        let maj_sym = libc::dlsym(libc::RTLD_DEFAULT, c"webkit_get_major_version".as_ptr());
-        let min_sym = libc::dlsym(libc::RTLD_DEFAULT, c"webkit_get_minor_version".as_ptr());
-        if maj_sym.is_null() || min_sym.is_null() {
-            return std::env::var_os("APPIMAGE").is_some();
-        }
-        let get_major: VersionFn = std::mem::transmute(maj_sym);
-        let get_minor: VersionFn = std::mem::transmute(min_sym);
-        let major = get_major();
-        let minor = get_minor();
-        major < 2 || (major == 2 && minor < 52)
-    }
-}
-
-fn set_gtk_window_opacity(win: &WebviewWindow, opacity: f64) {
-    let Ok(gtk_win) = win.gtk_window() else {
-        return;
-    };
-    gtk_win.set_opacity(opacity.clamp(0.2, 1.0));
-}
-
 fn attach_transparent_clear(win: &WebviewWindow) {
     let Ok(gtk_win) = win.gtk_window() else {
         return;
@@ -423,21 +400,13 @@ pub fn init_process_env() {
     }
 }
 
-pub fn init_floating_windows(
-    app: &AppHandle,
-    initial_overlay_opacity: f32,
-    preferred_monitor_id: Option<&str>,
-) -> PlatformCaps {
-    let overlay_opaque_backdrop = needs_window_opacity_workaround();
+pub fn init_floating_windows(app: &AppHandle, preferred_monitor_id: Option<&str>) -> PlatformCaps {
     let overlay_layer_shell = app
         .get_webview_window("overlay")
         .map(|w| {
             disable_webkit_partial_damage(&w);
             attach_transparent_clear(&w);
             let is_ls = init_layer_surface(&w, b"rustwatch-overlay\0", true, 24, 24);
-            if overlay_opaque_backdrop {
-                set_gtk_window_opacity(&w, initial_overlay_opacity.clamp(0.25, 1.0) as f64);
-            }
             if is_ls {
                 set_layer_monitor(&w, preferred_monitor_id);
             }
@@ -461,21 +430,7 @@ pub fn init_floating_windows(
     PlatformCaps {
         overlay_layer_shell,
         toast_layer_shell,
-        overlay_opaque_backdrop,
     }
-}
-
-pub fn set_overlay_opacity(app: &AppHandle, caps: PlatformCaps, opacity: f32) {
-    if !caps.overlay_opaque_backdrop {
-        return;
-    }
-    let app_clone = app.clone();
-    let win_alpha = opacity.clamp(0.25, 1.0) as f64;
-    let _ = app.run_on_main_thread(move || {
-        if let Some(ov) = app_clone.get_webview_window("overlay") {
-            set_gtk_window_opacity(&ov, win_alpha);
-        }
-    });
 }
 
 pub fn set_overlay_position(app: &AppHandle, caps: PlatformCaps, x: i32, y: i32) {

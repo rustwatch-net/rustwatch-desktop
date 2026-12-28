@@ -10,13 +10,10 @@ pub fn init_process_env() {}
 
 pub fn init_floating_windows(
     _app: &AppHandle,
-    _initial_overlay_opacity: f32,
     _preferred_monitor_id: Option<&str>,
 ) -> PlatformCaps {
     PlatformCaps::default()
 }
-
-pub fn set_overlay_opacity(_app: &AppHandle, _caps: PlatformCaps, _opacity: f32) {}
 
 pub fn set_overlay_position(app: &AppHandle, _caps: PlatformCaps, x: i32, y: i32) {
     if let Some(overlay) = app.get_webview_window("overlay") {

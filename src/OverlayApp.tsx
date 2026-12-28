@@ -86,14 +86,9 @@ export function OverlayApp() {
         !state.overlayLocked ? 'overlay-unlocked' : '',
     ].filter(Boolean).join(' ');
 
-    const rawAlpha = Math.max(0, Math.min(1, state.overlayOpacity ?? 0.88));
-    const rawTextAlpha = Math.max(0.2, Math.min(1, state.overlayTextOpacity ?? 1));
-    const compositorAlpha = Math.max(0.25, rawAlpha);
     const hudStyle = {
-        '--overlay-alpha': state.overlayOpaqueBackdrop ? '1' : String(rawAlpha),
-        '--overlay-text-alpha': state.overlayOpaqueBackdrop
-            ? String(Math.min(1, rawTextAlpha / compositorAlpha))
-            : String(rawTextAlpha),
+        '--overlay-alpha': String(Math.max(0, Math.min(1, state.overlayOpacity ?? 0.88))),
+        '--overlay-text-alpha': String(Math.max(0.2, Math.min(1, state.overlayTextOpacity ?? 1))),
         '--overlay-scale': String(scale),
     } as CSSProperties;
 
