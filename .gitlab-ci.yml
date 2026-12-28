@@ -58,8 +58,9 @@ build-linux:
 
 build-windows:
   extends: .tauri_base
+  image: rust:1-trixie
   cache:
-    key: "tauri-windows-bookworm-xwin-v1"
+    key: "tauri-windows-trixie-xwin-v1"
     paths:
       - .cache/node-v22.14.0-linux-x64/
       - .npm/
