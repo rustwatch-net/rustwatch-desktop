@@ -11,7 +11,6 @@ variables:
   DEBIAN_FRONTEND: noninteractive
   NODE_VERSION: "22.14.0"
   CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
-  RUSTUP_HOME: "$CI_PROJECT_DIR/.rustup"
   XWIN_CACHE_DIR: "$CI_PROJECT_DIR/.cache/xwin"
   NPM_CONFIG_CACHE: "$CI_PROJECT_DIR/.npm"
   # Docker runners typically lack FUSE; extract linuxdeploy instead of mounting.
