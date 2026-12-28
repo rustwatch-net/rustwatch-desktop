@@ -691,6 +691,41 @@ pub fn position_toast_window(
     position_toast_window_standard(app, preferred_monitor_id, logical_w, logical_h, corner);
 }
 
+pub fn set_toast_click_through(app: &AppHandle, caps: PlatformCaps, click_through: bool) {
+    let Some(toast_win) = app.get_webview_window("toasts") else {
+        return;
+    };
+    if caps.toast_layer_shell {
+        let app_now = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(tw) = app_now.get_webview_window("toasts") {
+                set_layer_click_through(&tw, click_through);
+            }
+        });
+        let app_later = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let app_cb = app_later.clone();
+            let _ = app_later.run_on_main_thread(move || {
+                if let Some(tw) = app_cb.get_webview_window("toasts") {
+                    if tw.is_visible().unwrap_or(false) {
+                        set_layer_click_through(&tw, click_through);
+                    }
+                }
+            });
+        });
+        return;
+    }
+
+    let win_clone = toast_win.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        if win_clone.is_visible().unwrap_or(false) {
+            let _ = win_clone.set_ignore_cursor_events(click_through);
+        }
+    });
+}
+
 pub fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String> {
     let appdir = std::env::var("APPDIR").ok();
     let sanitize_colon_list = |var_name: &str| -> Option<String> {

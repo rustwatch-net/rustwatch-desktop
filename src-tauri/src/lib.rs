@@ -333,6 +333,8 @@ impl SharedCore {
             toast_condensed: inner.config.toast_condensed,
             toast_scale: inner.config.toast_scale,
             toast_corner: inner.config.toast_corner,
+            toast_opacity: inner.config.toast_opacity,
+            toast_click_through: inner.config.toast_click_through,
             unique_online_count,
             server_players: inner.server_players,
             server_max_players: inner.server_max_players,
@@ -352,6 +354,8 @@ impl SharedCore {
             condensed: inner.config.toast_condensed,
             scale: inner.config.toast_scale.clamp(0.7, 1.5),
             corner: inner.config.toast_corner,
+            opacity: inner.config.toast_opacity.clamp(0.3, 1.0),
+            click_through: inner.config.toast_click_through,
         }
     }
 
@@ -380,6 +384,8 @@ impl SharedCore {
                     condensed: inner.config.toast_condensed,
                     scale: inner.config.toast_scale.clamp(0.7, 1.5),
                     corner: inner.config.toast_corner,
+                    opacity: inner.config.toast_opacity.clamp(0.3, 1.0),
+                    click_through: inner.config.toast_click_through,
                 },
                 inner.config.overlay_monitor_id.clone(),
                 inner.caps,
@@ -387,6 +393,7 @@ impl SharedCore {
         };
         let _ = app.emit("toasts_updated", &snap);
         if snap.toasts.is_empty() {
+            platform::set_toast_click_through(app, caps, false);
             if let Some(win) = app.get_webview_window("toasts") {
                 let _ = win.hide();
             }
@@ -407,6 +414,13 @@ impl SharedCore {
             let _ = win.set_visible_on_all_workspaces(true);
             let _ = win.show();
         }
+        // Keep interactive toasts (raid alarm Silence / update Restart Now) clickable
+        // even when click-through notifications are enabled.
+        let has_interactive = snap
+            .toasts
+            .iter()
+            .any(|t| t.critical || t.kind == ToastKind::Update);
+        platform::set_toast_click_through(app, caps, snap.click_through && !has_interactive);
     }
 
     pub fn notify(
@@ -1197,12 +1211,16 @@ fn set_toast_appearance(
     condensed: bool,
     scale: f32,
     corner: ToastCorner,
+    opacity: f32,
+    click_through: bool,
 ) {
     let has_active_toasts = {
         let mut inner = core.lock_inner();
         inner.config.toast_condensed = condensed;
         inner.config.toast_scale = scale.clamp(0.7, 1.5);
         inner.config.toast_corner = corner;
+        inner.config.toast_opacity = opacity.clamp(0.3, 1.0);
+        inner.config.toast_click_through = click_through;
         !inner.toasts.is_empty()
     };
     core.inner().persist_config();

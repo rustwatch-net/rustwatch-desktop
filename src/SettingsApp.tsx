@@ -143,6 +143,22 @@ export function SettingsApp() {
     const toastCondensed = state.toastCondensed ?? false;
     const toastScale = state.toastScale ?? 1;
     const toastCorner: ToastCorner = state.toastCorner ?? 'bottom_right';
+    const toastOpacity = state.toastOpacity ?? 0.95;
+    const toastClickThrough = state.toastClickThrough ?? false;
+    const updateToastAppearance = (patch: {
+        condensed?: boolean;
+        scale?: number;
+        corner?: ToastCorner;
+        opacity?: number;
+        clickThrough?: boolean;
+    }) =>
+        void invoke('set_toast_appearance', {
+            condensed: patch.condensed ?? toastCondensed,
+            scale: patch.scale ?? toastScale,
+            corner: patch.corner ?? toastCorner,
+            opacity: patch.opacity ?? toastOpacity,
+            clickThrough: patch.clickThrough ?? toastClickThrough,
+        });
     const snoozeLeft = formatSnoozeRemaining(state.notificationsSnoozeUntilMs ?? null);
     const update = state.update ?? DEFAULT_UPDATE_STATE;
     const updateBusy =
@@ -721,6 +737,14 @@ export function SettingsApp() {
                                         />
                                         {useCustomToasts && (
                                             <>
+                                                <ToggleSwitch
+                                                    checked={toastClickThrough}
+                                                    label="Click-Through Notifications"
+                                                    hint="Mouse clicks pass through regular popups to your game (raid alarms stay clickable)."
+                                                    onChange={(checked) =>
+                                                        updateToastAppearance({ clickThrough: checked })
+                                                    }
+                                                />
                                                 <div className="rw-divider" />
                                                 <div className="rw-position-section">
                                                     <span className="rw-sublabel">Screen Corner</span>
@@ -735,11 +759,7 @@ export function SettingsApp() {
                                                                         : 'btn btn-compact'
                                                                 }
                                                                 onClick={() =>
-                                                                    void invoke('set_toast_appearance', {
-                                                                        condensed: toastCondensed,
-                                                                        scale: toastScale,
-                                                                        corner: opt.id,
-                                                                    })
+                                                                    updateToastAppearance({ corner: opt.id })
                                                                 }
                                                             >
                                                                 {opt.label}
@@ -754,11 +774,7 @@ export function SettingsApp() {
                                                             type="button"
                                                             className={!toastCondensed ? 'rw-seg-btn rw-seg-btn-active' : 'rw-seg-btn'}
                                                             onClick={() =>
-                                                                void invoke('set_toast_appearance', {
-                                                                    condensed: false,
-                                                                    scale: toastScale,
-                                                                    corner: toastCorner,
-                                                                })
+                                                                updateToastAppearance({ condensed: false })
                                                             }
                                                         >
                                                             Standard
@@ -767,11 +783,7 @@ export function SettingsApp() {
                                                             type="button"
                                                             className={toastCondensed ? 'rw-seg-btn rw-seg-btn-active' : 'rw-seg-btn'}
                                                             onClick={() =>
-                                                                void invoke('set_toast_appearance', {
-                                                                    condensed: true,
-                                                                    scale: toastScale,
-                                                                    corner: toastCorner,
-                                                                })
+                                                                updateToastAppearance({ condensed: true })
                                                             }
                                                         >
                                                             Condensed
@@ -788,10 +800,8 @@ export function SettingsApp() {
                                                         step={0.05}
                                                         value={toastScale}
                                                         onChange={(e) =>
-                                                            void invoke('set_toast_appearance', {
-                                                                condensed: toastCondensed,
+                                                            updateToastAppearance({
                                                                 scale: Number(e.target.value),
-                                                                corner: toastCorner,
                                                             })
                                                         }
                                                     />
@@ -804,16 +814,31 @@ export function SettingsApp() {
                                                                 title="Reset notification scale to 1x"
                                                                 onClick={(e) => {
                                                                     e.preventDefault();
-                                                                    void invoke('set_toast_appearance', {
-                                                                        condensed: toastCondensed,
-                                                                        scale: 1,
-                                                                        corner: toastCorner,
-                                                                    });
+                                                                    updateToastAppearance({ scale: 1 });
                                                                 }}
                                                             >
                                                                 1x
                                                             </button>
                                                         )}
+                                                    </span>
+                                                </label>
+                                                <label className="rw-slider-row">
+                                                    <span className="rw-slider-label">Notification Opacity</span>
+                                                    <input
+                                                        type="range"
+                                                        className="rw-range"
+                                                        min={0.3}
+                                                        max={1}
+                                                        step={0.05}
+                                                        value={toastOpacity}
+                                                        onChange={(e) =>
+                                                            updateToastAppearance({
+                                                                opacity: Number(e.target.value),
+                                                            })
+                                                        }
+                                                    />
+                                                    <span className="rw-slider-val tabular">
+                                                        {`${Math.round(toastOpacity * 100)}%`}
                                                     </span>
                                                 </label>
                                                 <label

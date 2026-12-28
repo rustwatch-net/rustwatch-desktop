@@ -1456,6 +1456,7 @@ body.toast-body #root {
     position: relative;
     overflow: hidden;
     background: var(--surface-base);
+    opacity: var(--toast-alpha, 0.95);
     border: 1px solid var(--border-color);
     border-left: calc(3px * var(--toast-scale, 1)) solid var(--accent-core);
     border-radius: calc(6px * var(--toast-scale, 1));
@@ -1526,6 +1527,7 @@ body.toast-body #root {
 }
 
 .rw-toast-raid_alarm {
+    opacity: max(0.9, var(--toast-alpha, 0.95));
     border-color: color-mix(in srgb, var(--danger) 65%, var(--border-color));
     border-left-color: var(--danger);
     background: color-mix(in srgb, var(--danger) 18%, var(--surface-base));

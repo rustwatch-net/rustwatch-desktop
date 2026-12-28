@@ -136,6 +136,11 @@ pub fn position_toast_window(
     imp::position_toast_window(app, caps, preferred_monitor_id, logical_w, logical_h, corner);
 }
 
+/// Applies or clears pointer click-through on the floating toast notification window.
+pub fn set_toast_click_through(app: &AppHandle, caps: PlatformCaps, click_through: bool) {
+    imp::set_toast_click_through(app, caps, click_through);
+}
+
 /// Opens an `http://` or `https://` URL in the user's default browser.
 pub fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String> {
     if !url.starts_with("http://") && !url.starts_with("https://") {

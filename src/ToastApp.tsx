@@ -17,12 +17,21 @@ const EMPTY_SNAPSHOT: DesktopToastSnapshot = {
     condensed: false,
     scale: 1,
     corner: 'bottom_right',
+    opacity: 0.95,
+    clickThrough: false,
 };
 
 function normalizeSnapshot(raw: DesktopToastSnapshot | DesktopToast[] | null): DesktopToastSnapshot {
     if (!raw) return EMPTY_SNAPSHOT;
     if (Array.isArray(raw)) {
-        return { toasts: raw, condensed: false, scale: 1, corner: 'bottom_right' };
+        return {
+            toasts: raw,
+            condensed: false,
+            scale: 1,
+            corner: 'bottom_right',
+            opacity: 0.95,
+            clickThrough: false,
+        };
     }
     const corner: ToastCorner =
         raw.corner === 'top_left' ||
@@ -36,6 +45,8 @@ function normalizeSnapshot(raw: DesktopToastSnapshot | DesktopToast[] | null): D
         condensed: Boolean(raw.condensed),
         scale: Math.max(0.7, Math.min(1.5, raw.scale ?? 1)),
         corner,
+        opacity: Math.max(0.3, Math.min(1, raw.opacity ?? 0.95)),
+        clickThrough: Boolean(raw.clickThrough),
     };
 }
 
@@ -69,7 +80,13 @@ export function ToastApp() {
 
     const stackStyle = {
         '--toast-scale': String(snapshot.scale),
+        '--toast-alpha': String(snapshot.opacity),
     } as CSSProperties;
+
+    const stackHasInteractive = snapshot.toasts.some(
+        (t) => t.critical || t.kind === 'update',
+    );
+    const hideClose = snapshot.clickThrough && !stackHasInteractive;
 
     return (
         <div className={stackClass} style={stackStyle} role="region" aria-label="RustWatch notifications">
@@ -104,14 +121,16 @@ export function ToastApp() {
                                         {toast.trackerName}
                                     </span>
                                 )}
-                                <button
-                                    type="button"
-                                    className="rw-toast-close"
-                                    aria-label="Dismiss notification"
-                                    onClick={() => void invoke('dismiss_toast', { toastId: toast.id })}
-                                >
-                                    ×
-                                </button>
+                                {!hideClose && (
+                                    <button
+                                        type="button"
+                                        className="rw-toast-close"
+                                        aria-label="Dismiss notification"
+                                        onClick={() => void invoke('dismiss_toast', { toastId: toast.id })}
+                                    >
+                                        ×
+                                    </button>
+                                )}
                             </div>
                             {toast.critical && (
                                 <div className="rw-toast-actions rw-toast-actions-condensed">
@@ -161,14 +180,16 @@ export function ToastApp() {
                             </span>
                             <span className="rw-toast-right">
                                 <span className="rw-toast-brand">RustWatch</span>
-                                <button
-                                    type="button"
-                                    className="rw-toast-close"
-                                    aria-label="Dismiss notification"
-                                    onClick={() => void invoke('dismiss_toast', { toastId: toast.id })}
-                                >
-                                    ×
-                                </button>
+                                {!hideClose && (
+                                    <button
+                                        type="button"
+                                        className="rw-toast-close"
+                                        aria-label="Dismiss notification"
+                                        onClick={() => void invoke('dismiss_toast', { toastId: toast.id })}
+                                    >
+                                        ×
+                                    </button>
+                                )}
                             </span>
                         </div>
                         <div className="rw-toast-title" title={toast.title}>

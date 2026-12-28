@@ -114,6 +114,8 @@ pub struct DesktopToastSnapshot {
     pub condensed: bool,
     pub scale: f32,
     pub corner: ToastCorner,
+    pub opacity: f32,
+    pub click_through: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -244,6 +246,10 @@ fn default_toast_scale() -> f32 {
     1.0
 }
 
+fn default_toast_opacity() -> f32 {
+    0.95
+}
+
 fn default_tracker_sound_volume() -> f32 {
     0.45
 }
@@ -342,6 +348,12 @@ pub struct PersistedConfig {
     /// Screen corner anchor for floating HUD notifications.
     #[serde(default)]
     pub toast_corner: ToastCorner,
+    /// Opacity for floating HUD notifications (0.3..=1.0).
+    #[serde(default = "default_toast_opacity")]
+    pub toast_opacity: f32,
+    /// Pass mouse clicks through non-critical HUD notifications to the game below.
+    #[serde(default)]
+    pub toast_click_through: bool,
     /// Set right before a silent auto-update relaunch so the settings window stays hidden.
     #[serde(default)]
     pub start_hidden_once: bool,
@@ -387,6 +399,8 @@ impl Default for PersistedConfig {
             toast_condensed: false,
             toast_scale: default_toast_scale(),
             toast_corner: ToastCorner::default(),
+            toast_opacity: default_toast_opacity(),
+            toast_click_through: false,
             start_hidden_once: false,
         }
     }
@@ -502,6 +516,8 @@ pub struct DesktopAppState {
     pub toast_condensed: bool,
     pub toast_scale: f32,
     pub toast_corner: ToastCorner,
+    pub toast_opacity: f32,
+    pub toast_click_through: bool,
     pub unique_online_count: Option<usize>,
     pub server_players: Option<u32>,
     pub server_max_players: Option<u32>,

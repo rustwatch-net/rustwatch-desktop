@@ -107,6 +107,8 @@ export interface DesktopToastSnapshot {
     condensed: boolean;
     scale: number;
     corner: ToastCorner;
+    opacity: number;
+    clickThrough: boolean;
 }
 
 export interface DesktopAppState {
@@ -158,6 +160,8 @@ export interface DesktopAppState {
     toastCondensed: boolean;
     toastScale: number;
     toastCorner: ToastCorner;
+    toastOpacity: number;
+    toastClickThrough: boolean;
     uniqueOnlineCount: number | null;
     serverPlayers: number | null;
     serverMaxPlayers: number | null;

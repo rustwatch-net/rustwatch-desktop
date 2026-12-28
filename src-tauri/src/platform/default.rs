@@ -126,6 +126,20 @@ pub fn position_toast_window(
     position_toast_window_standard(app, preferred_monitor_id, logical_w, logical_h, corner);
 }
 
+pub fn set_toast_click_through(app: &AppHandle, _caps: PlatformCaps, click_through: bool) {
+    let Some(toast_win) = app.get_webview_window("toasts") else {
+        return;
+    };
+    let _ = toast_win.set_ignore_cursor_events(click_through);
+    let win_clone = toast_win.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        if win_clone.is_visible().unwrap_or(false) {
+            let _ = win_clone.set_ignore_cursor_events(click_through);
+        }
+    });
+}
+
 pub fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String> {
     app.opener()
         .open_url(url, None::<&str>)
