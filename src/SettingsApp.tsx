@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { DesktopAppState, DesktopUpdateState, ToastCorner, TrackerAlertPrefs } from './types';
 
-type SettingsTab = 'wipe' | 'alerts' | 'overlay';
+type SettingsTab = 'wipe' | 'alerts' | 'overlay' | 'general';
 
 function formatMegabytes(bytes: number): string {
     return (bytes / (1024 * 1024)).toFixed(1);
@@ -421,7 +421,7 @@ export function SettingsApp() {
                             className={activeTab === 'wipe' ? 'rw-tab rw-tab-active' : 'rw-tab'}
                             onClick={() => setActiveTab('wipe')}
                         >
-                            <span>Wipe & Trackers</span>
+                            <span>Wipe</span>
                             {state.notificationsPaused && (
                                 <span
                                     className="rw-tab-dot rw-tab-dot-warn"
@@ -457,6 +457,21 @@ export function SettingsApp() {
                                 <span
                                     className="rw-tab-dot rw-tab-dot-warn"
                                     title="Overlay is unlocked for dragging"
+                                />
+                            )}
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={activeTab === 'general'}
+                            className={activeTab === 'general' ? 'rw-tab rw-tab-active' : 'rw-tab'}
+                            onClick={() => setActiveTab('general')}
+                        >
+                            <span>General</span>
+                            {state.streamerMode && (
+                                <span
+                                    className="rw-tab-dot rw-tab-dot-warn"
+                                    title="Streamer Mode is active"
                                 />
                             )}
                         </button>
@@ -669,33 +684,6 @@ export function SettingsApp() {
                                         </div>
                                     </section>
                                 )}
-
-                                <section className="rw-section">
-                                    <div className="rw-section-header">
-                                        <h2 className="rw-section-title">Privacy & Startup</h2>
-                                    </div>
-                                    <div className="card">
-                                        <ToggleSwitch
-                                            checked={state.streamerMode ?? false}
-                                            label="Streamer Mode"
-                                            hint="Hides the overlay and masks player, clan, and alarm names on notifications."
-                                            onChange={(checked) =>
-                                                void invoke('set_streamer_mode', { enabled: checked })
-                                            }
-                                        />
-                                        <div className="rw-divider" />
-                                        <ToggleSwitch
-                                            checked={state.autostartEnabled ?? false}
-                                            label="Launch at System Startup"
-                                            hint="Start RustWatch Desktop minimized to the tray when you sign in to your computer."
-                                            onChange={(checked) =>
-                                                void runAction(() =>
-                                                    invoke('set_autostart_enabled', { enabled: checked }),
-                                                )
-                                            }
-                                        />
-                                    </div>
-                                </section>
                             </>
                         )}
 
@@ -1428,6 +1416,44 @@ export function SettingsApp() {
                                     )}
                                 </div>
                             </section>
+                        )}
+
+                        {activeTab === 'general' && (
+                            <>
+                                <section className="rw-section">
+                                    <div className="rw-section-header">
+                                        <h2 className="rw-section-title">Privacy</h2>
+                                    </div>
+                                    <div className="card">
+                                        <ToggleSwitch
+                                            checked={state.streamerMode ?? false}
+                                            label="Streamer Mode"
+                                            hint="Hides the overlay and masks player, clan, and alarm names on notifications."
+                                            onChange={(checked) =>
+                                                void invoke('set_streamer_mode', { enabled: checked })
+                                            }
+                                        />
+                                    </div>
+                                </section>
+
+                                <section className="rw-section">
+                                    <div className="rw-section-header">
+                                        <h2 className="rw-section-title">Startup</h2>
+                                    </div>
+                                    <div className="card">
+                                        <ToggleSwitch
+                                            checked={state.autostartEnabled ?? false}
+                                            label="Launch at System Startup"
+                                            hint="Start RustWatch Desktop minimized to the tray when you sign in to your computer."
+                                            onChange={(checked) =>
+                                                void runAction(() =>
+                                                    invoke('set_autostart_enabled', { enabled: checked }),
+                                                )
+                                            }
+                                        />
+                                    </div>
+                                </section>
+                            </>
                         )}
                     </main>
 

@@ -801,7 +801,7 @@ body.toast-body #root {
 
 .rw-tabs {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     gap: 4px;
     padding: 3px;
     background: var(--surface-base);
@@ -1057,7 +1057,7 @@ body.toast-body #root {
 .tracker-list {
     display: flex;
     flex-direction: column;
-    max-height: 220px;
+    max-height: 360px;
     overflow-y: auto;
 }
 
