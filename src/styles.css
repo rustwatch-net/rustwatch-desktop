@@ -51,6 +51,11 @@
     box-sizing: border-box;
 }
 
+html:not(:has(body.overlay-body)):not(:has(body.toast-body)) {
+    overflow-y: scroll;
+    scrollbar-gutter: stable;
+}
+
 body {
     margin: 0;
     background: var(--surface-deep);
@@ -1169,6 +1174,12 @@ body.toast-body #root {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 7px 10px;
+}
+
+.rw-privacy-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
 }
 
 .check-item {

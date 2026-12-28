@@ -149,6 +149,10 @@ export interface DesktopAppState {
     notificationsPaused: boolean;
     notificationsSnoozeUntilMs: number | null;
     streamerMode: boolean;
+    streamerHideOverlay: boolean;
+    streamerHideToasts: boolean;
+    streamerMaskNames: boolean;
+    streamerMaskWipe: boolean;
     useCustomToasts: boolean;
     toastDurationSecs: number;
     toastCondensed: boolean;

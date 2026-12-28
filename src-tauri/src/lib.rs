@@ -324,6 +324,10 @@ impl SharedCore {
             notifications_paused: inner.config.notifications_paused,
             notifications_snooze_until_ms: inner.config.notifications_snooze_until_ms,
             streamer_mode: inner.config.streamer_mode,
+            streamer_hide_overlay: inner.config.streamer_hide_overlay,
+            streamer_hide_toasts: inner.config.streamer_hide_toasts,
+            streamer_mask_names: inner.config.streamer_mask_names,
+            streamer_mask_wipe: inner.config.streamer_mask_wipe,
             use_custom_toasts: inner.config.use_custom_toasts,
             toast_duration_secs: inner.config.toast_duration_secs,
             toast_condensed: inner.config.toast_condensed,
@@ -359,10 +363,11 @@ impl SharedCore {
 
     fn effective_overlay_visible(&self) -> (bool, bool, PlatformCaps) {
         let inner = self.lock_inner();
+        let hidden_by_streamer = inner.config.streamer_mode && inner.config.streamer_hide_overlay;
         let show = inner.credential.is_some()
             && inner.config.selected_wipe_id.is_some()
             && inner.config.overlay_visible
-            && !inner.config.streamer_mode;
+            && !hidden_by_streamer;
         (show, inner.config.overlay_locked, inner.caps)
     }
 
@@ -413,17 +418,23 @@ impl SharedCore {
         tracker_name: Option<String>,
         critical: bool,
     ) {
-        let (use_custom, toast_duration_secs, streamer_mode) = {
+        let (use_custom, toast_duration_secs, streamer_mode, hide_toasts, mask_names) = {
             let inner = self.lock_inner();
             (
                 inner.config.use_custom_toasts,
                 inner.config.toast_duration_secs,
                 inner.config.streamer_mode,
+                inner.config.streamer_hide_toasts,
+                inner.config.streamer_mask_names,
             )
         };
 
-        // Mask sensitive player, clan, tracker, and alarm names while Streamer Mode is active.
-        let (safe_title, safe_body, safe_tracker) = if streamer_mode {
+        if streamer_mode && hide_toasts && !critical && kind != ToastKind::Update {
+            return;
+        }
+
+        // Mask sensitive player, clan, tracker, and alarm names when configured in Streamer Mode.
+        let (safe_title, safe_body, safe_tracker) = if streamer_mode && mask_names {
             match kind {
                 ToastKind::Online => (
                     "Tracked Player Came Online".to_string(),
@@ -591,7 +602,7 @@ fn sync_tray_menu(app: &AppHandle, snap: &DesktopAppState, has_connect: bool) {
     let overlay_can_lock = snap.signed_in
         && snap.selected_wipe_id.is_some()
         && snap.overlay_visible
-        && !snap.streamer_mode;
+        && !(snap.streamer_mode && snap.streamer_hide_overlay);
     let _ = handles.lock_overlay.set_enabled(overlay_can_lock);
     let _ = handles.lock_overlay.set_text(if snap.overlay_locked {
         "Unlock Overlay"
@@ -1252,6 +1263,28 @@ fn set_streamer_mode(app: AppHandle, core: State<'_, Arc<SharedCore>>, enabled: 
 }
 
 #[tauri::command]
+fn set_streamer_mode_options(
+    app: AppHandle,
+    core: State<'_, Arc<SharedCore>>,
+    hide_overlay: bool,
+    hide_toasts: bool,
+    mask_names: bool,
+    mask_wipe: bool,
+) {
+    {
+        let mut inner = core.lock_inner();
+        inner.config.streamer_hide_overlay = hide_overlay;
+        inner.config.streamer_hide_toasts = hide_toasts;
+        inner.config.streamer_mask_names = mask_names;
+        inner.config.streamer_mask_wipe = mask_wipe;
+    }
+    core.inner().persist_config();
+    let (show, locked, caps) = core.effective_overlay_visible();
+    platform::sync_overlay_window(&app, caps, show, locked);
+    core.emit_state(&app);
+}
+
+#[tauri::command]
 fn set_overlay_visible(app: AppHandle, core: State<'_, Arc<SharedCore>>, visible: bool) {
     {
         let mut inner = core.lock_inner();
@@ -1616,6 +1649,7 @@ pub fn run() {
             set_notifications_paused,
             snooze_notifications,
             set_streamer_mode,
+            set_streamer_mode_options,
             set_overlay_visible,
             set_overlay_locked,
             set_overlay_opacity,

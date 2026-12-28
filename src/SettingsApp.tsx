@@ -341,7 +341,7 @@ export function SettingsApp() {
                         <div className="rw-raid-title">
                             <span className="dot dot-danger-pulse" />
                             <strong>
-                                {state.streamerMode
+                                {state.streamerMode && state.streamerMaskNames
                                     ? 'RAID ALARM TRIGGERED'
                                     : `RAID ALARM: ${state.activeRaidBanner.alarmName}`}
                             </strong>
@@ -453,7 +453,9 @@ export function SettingsApp() {
                             onClick={() => setActiveTab('overlay')}
                         >
                             <span>Overlay</span>
-                            {state.overlayVisible && !state.overlayLocked && !state.streamerMode && (
+                            {state.overlayVisible &&
+                                !state.overlayLocked &&
+                                !(state.streamerMode && state.streamerHideOverlay) && (
                                 <span
                                     className="rw-tab-dot rw-tab-dot-warn"
                                     title="Overlay is unlocked for dragging"
@@ -489,7 +491,7 @@ export function SettingsApp() {
                                                     type="button"
                                                     className="btn btn-compact"
                                                     title={
-                                                        state.streamerMode
+                                                        state.streamerMode && state.streamerMaskWipe
                                                             ? 'Copy Rust client.connect command'
                                                             : `Copy ${serverConnectCmd}`
                                                     }
@@ -524,9 +526,11 @@ export function SettingsApp() {
                                             }}
                                         >
                                             <option value="">Select an active wipe...</option>
-                                            {state.wipes.map((w) => (
+                                            {state.wipes.map((w, idx) => (
                                                 <option key={w.id} value={w.id}>
-                                                    {`${w.guildName ? `${w.guildName} — ` : ''}${w.name ?? `Wipe #${w.id}`}`}
+                                                    {state.streamerMode && state.streamerMaskWipe
+                                                        ? `Active Wipe #${idx + 1} (Hidden)`
+                                                        : `${w.guildName ? `${w.guildName} — ` : ''}${w.name ?? `Wipe #${w.id}`}`}
                                                 </option>
                                             ))}
                                         </select>
@@ -601,14 +605,18 @@ export function SettingsApp() {
                                                 <div className="rw-empty">No active trackers on this wipe.</div>
                                             ) : (
                                                 <div className="tracker-list">
-                                                    {activeTrackers.map((tracker) => {
+                                                    {activeTrackers.map((tracker, idx) => {
                                                         const prefs = state.trackerPrefs[tracker.id] ?? DEFAULT_PREFS;
                                                         const hasOnline = (tracker.onlineCount ?? 0) > 0;
+                                                        const displayName =
+                                                            state.streamerMode && state.streamerMaskNames
+                                                                ? `Tracker #${idx + 1}`
+                                                                : tracker.name;
                                                         return (
                                                             <div key={tracker.id} className="tracker-row">
                                                                 <div className="tracker-ident">
-                                                                    <span className="tracker-name" title={tracker.name}>
-                                                                        {tracker.name}
+                                                                    <span className="tracker-name" title={displayName}>
+                                                                        {displayName}
                                                                     </span>
                                                                     <span
                                                                         className={
@@ -1068,7 +1076,9 @@ export function SettingsApp() {
                                 <div className="rw-section-header">
                                     <div className="rw-section-title-group">
                                         <h2 className="rw-section-title">Overlay HUD</h2>
-                                        {state.overlayVisible && !state.overlayLocked && !state.streamerMode && (
+                                        {state.overlayVisible &&
+                                            !state.overlayLocked &&
+                                            !(state.streamerMode && state.streamerHideOverlay) && (
                                             <span className="rw-badge rw-badge-warn">Unlocked</span>
                                         )}
                                     </div>
@@ -1081,7 +1091,7 @@ export function SettingsApp() {
                                     </button>
                                 </div>
                                 <div className="card">
-                                    {state.streamerMode && (
+                                    {state.streamerMode && state.streamerHideOverlay && (
                                         <div className="rw-inline-notice">
                                             <span>Overlay is hidden while Streamer Mode is active.</span>
                                             <button
@@ -1428,11 +1438,81 @@ export function SettingsApp() {
                                         <ToggleSwitch
                                             checked={state.streamerMode ?? false}
                                             label="Streamer Mode"
-                                            hint="Hides the overlay and masks player, clan, and alarm names on notifications."
+                                            hint="Applies the privacy protections selected below (also toggleable from the system tray)."
                                             onChange={(checked) =>
                                                 void invoke('set_streamer_mode', { enabled: checked })
                                             }
                                         />
+                                        <div className="rw-divider" />
+                                        <div className="overlay-data-section">
+                                            <span className="rw-sublabel">When Streamer Mode Is Active</span>
+                                            <div className="rw-privacy-list">
+                                                <label className="check-item">
+                                                    <input
+                                                        type="checkbox"
+                                                        className="rw-checkbox"
+                                                        checked={state.streamerHideOverlay ?? true}
+                                                        onChange={(e) =>
+                                                            void invoke('set_streamer_mode_options', {
+                                                                hideOverlay: e.target.checked,
+                                                                hideToasts: state.streamerHideToasts ?? false,
+                                                                maskNames: state.streamerMaskNames ?? true,
+                                                                maskWipe: state.streamerMaskWipe ?? true,
+                                                            })
+                                                        }
+                                                    />
+                                                    <span>Hide Overlay HUD</span>
+                                                </label>
+                                                <label className="check-item">
+                                                    <input
+                                                        type="checkbox"
+                                                        className="rw-checkbox"
+                                                        checked={state.streamerHideToasts ?? false}
+                                                        onChange={(e) =>
+                                                            void invoke('set_streamer_mode_options', {
+                                                                hideOverlay: state.streamerHideOverlay ?? true,
+                                                                hideToasts: e.target.checked,
+                                                                maskNames: state.streamerMaskNames ?? true,
+                                                                maskWipe: state.streamerMaskWipe ?? true,
+                                                            })
+                                                        }
+                                                    />
+                                                    <span>Suppress Tracker Notifications</span>
+                                                </label>
+                                                <label className="check-item">
+                                                    <input
+                                                        type="checkbox"
+                                                        className="rw-checkbox"
+                                                        checked={state.streamerMaskNames ?? true}
+                                                        onChange={(e) =>
+                                                            void invoke('set_streamer_mode_options', {
+                                                                hideOverlay: state.streamerHideOverlay ?? true,
+                                                                hideToasts: state.streamerHideToasts ?? false,
+                                                                maskNames: e.target.checked,
+                                                                maskWipe: state.streamerMaskWipe ?? true,
+                                                            })
+                                                        }
+                                                    />
+                                                    <span>Mask Player, Tracker & Alarm Names</span>
+                                                </label>
+                                                <label className="check-item">
+                                                    <input
+                                                        type="checkbox"
+                                                        className="rw-checkbox"
+                                                        checked={state.streamerMaskWipe ?? true}
+                                                        onChange={(e) =>
+                                                            void invoke('set_streamer_mode_options', {
+                                                                hideOverlay: state.streamerHideOverlay ?? true,
+                                                                hideToasts: state.streamerHideToasts ?? false,
+                                                                maskNames: state.streamerMaskNames ?? true,
+                                                                maskWipe: e.target.checked,
+                                                            })
+                                                        }
+                                                    />
+                                                    <span>Mask Wipe Name & Server IP</span>
+                                                </label>
+                                            </div>
+                                        </div>
                                     </div>
                                 </section>
 

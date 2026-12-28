@@ -316,9 +316,17 @@ pub struct PersistedConfig {
     /// Optional epoch timestamp (ms) until which notifications are snoozed.
     #[serde(default)]
     pub notifications_snooze_until_ms: Option<u64>,
-    /// Privacy mode: hides overlay and masks names on toasts during screen-sharing/streaming.
+    /// Privacy mode: applies user-selected Streamer Mode protections.
     #[serde(default)]
     pub streamer_mode: bool,
+    #[serde(default = "default_true")]
+    pub streamer_hide_overlay: bool,
+    #[serde(default)]
+    pub streamer_hide_toasts: bool,
+    #[serde(default = "default_true")]
+    pub streamer_mask_names: bool,
+    #[serde(default = "default_true")]
+    pub streamer_mask_wipe: bool,
     /// Use RustWatch-themed floating HUD toast popups instead of native OS notifications.
     #[serde(default = "default_true")]
     pub use_custom_toasts: bool,
@@ -370,6 +378,10 @@ impl Default for PersistedConfig {
             notifications_paused: false,
             notifications_snooze_until_ms: None,
             streamer_mode: false,
+            streamer_hide_overlay: true,
+            streamer_hide_toasts: false,
+            streamer_mask_names: true,
+            streamer_mask_wipe: true,
             use_custom_toasts: true,
             toast_duration_secs: default_toast_duration_secs(),
             toast_condensed: false,
@@ -481,6 +493,10 @@ pub struct DesktopAppState {
     pub notifications_paused: bool,
     pub notifications_snooze_until_ms: Option<u64>,
     pub streamer_mode: bool,
+    pub streamer_hide_overlay: bool,
+    pub streamer_hide_toasts: bool,
+    pub streamer_mask_names: bool,
+    pub streamer_mask_wipe: bool,
     pub use_custom_toasts: bool,
     pub toast_duration_secs: u8,
     pub toast_condensed: bool,
