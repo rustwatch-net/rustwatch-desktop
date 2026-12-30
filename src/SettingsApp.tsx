@@ -804,13 +804,22 @@ export function SettingsApp() {
                                 <section className="rw-section">
                                     <div className="rw-section-header">
                                         <h2 className="rw-section-title">Notifications</h2>
-                                        <button
-                                            type="button"
-                                            className="btn btn-compact"
-                                            onClick={() => void invoke('test_notification')}
-                                        >
-                                            Test Alert
-                                        </button>
+                                        <div className="rw-header-actions">
+                                            <button
+                                                type="button"
+                                                className="btn btn-compact"
+                                                onClick={() => void invoke('test_ban_notification')}
+                                            >
+                                                Test Ban
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="btn btn-compact"
+                                                onClick={() => void invoke('test_notification')}
+                                            >
+                                                Test Alert
+                                            </button>
+                                        </div>
                                     </div>
                                     <div className="card">
                                         <ToggleSwitch
@@ -974,9 +983,19 @@ export function SettingsApp() {
                                         )}
                                         <div className="rw-divider" />
                                         <ToggleSwitch
+                                            checked={state.banAlertsEnabled ?? true}
+                                            label="Wipe Ban Alerts"
+                                            hint="Notify when a tracked or attested player from your wipe receives a new Steam ban."
+                                            onChange={(checked) =>
+                                                void invoke('set_ban_alerts_enabled', {
+                                                    enabled: checked,
+                                                })
+                                            }
+                                        />
+                                        <ToggleSwitch
                                             checked={state.trackerSoundEnabled ?? false}
                                             label="Play Sound on Tracker Alerts"
-                                            hint="Play a subtle chime when a tracked player comes online, leaves, or renames."
+                                            hint="Play a subtle chime when a tracked player comes online, leaves, renames, or is banned."
                                             onChange={(checked) =>
                                                 void invoke('set_tracker_sound_config', {
                                                     enabled: checked,

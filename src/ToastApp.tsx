@@ -7,6 +7,7 @@ const KIND_LABELS: Record<ToastKind, string> = {
     online: 'ONLINE',
     offline: 'OFFLINE',
     rename: 'RENAMED',
+    ban: 'BANNED',
     raid_alarm: 'RAID ALARM',
     update: 'UPDATE READY',
     info: 'NOTICE',

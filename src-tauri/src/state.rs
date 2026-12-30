@@ -36,6 +36,7 @@ pub enum ToastKind {
     Online,
     Offline,
     Rename,
+    Ban,
     RaidAlarm,
     Update,
     Info,
@@ -329,6 +330,12 @@ pub struct PersistedConfig {
     pub overlay_height: Option<u32>,
     /// Bounded local incident dedup ledger: `"<wipeId>:<incidentId>" -> maxSeenTriggerCount`.
     pub seen_incidents: HashMap<String, u32>,
+    /// Bounded local dedup ledger of recently notified Steam ban `event_id`s.
+    #[serde(default)]
+    pub seen_ban_events: Vec<String>,
+    /// Notify when a tracked or attested player from the active wipe receives a new Steam ban.
+    #[serde(default = "default_true")]
+    pub ban_alerts_enabled: bool,
     /// Quickly mute tracker online/offline/rename notifications on this device.
     #[serde(default)]
     pub notifications_paused: bool,
@@ -403,6 +410,8 @@ impl Default for PersistedConfig {
             overlay_width: None,
             overlay_height: None,
             seen_incidents: HashMap::new(),
+            seen_ban_events: Vec::new(),
+            ban_alerts_enabled: true,
             notifications_paused: false,
             notifications_snooze_until_ms: None,
             streamer_mode: false,
@@ -480,6 +489,19 @@ impl PersistedConfig {
         self.seen_incidents.insert(key, trigger_count);
         true
     }
+
+    /// Returns `true` the first time `event_id` is seen, keeping a bounded FIFO ledger.
+    pub fn record_ban_event(&mut self, event_id: &str) -> bool {
+        if self.seen_ban_events.iter().any(|id| id == event_id) {
+            return false;
+        }
+        if self.seen_ban_events.len() >= 200 {
+            let overflow = self.seen_ban_events.len() - 199;
+            self.seen_ban_events.drain(0..overflow);
+        }
+        self.seen_ban_events.push(event_id.to_string());
+        true
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -524,6 +546,7 @@ pub struct DesktopAppState {
     pub monitors: Vec<MonitorInfo>,
     pub notifications_paused: bool,
     pub notifications_snooze_until_ms: Option<u64>,
+    pub ban_alerts_enabled: bool,
     pub streamer_mode: bool,
     pub streamer_hide_overlay: bool,
     pub streamer_hide_toasts: bool,

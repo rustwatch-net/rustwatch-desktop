@@ -68,7 +68,7 @@ export interface DesktopFeedEvent {
     bmPremium: boolean;
 }
 
-export type ToastKind = 'online' | 'offline' | 'rename' | 'raid_alarm' | 'update' | 'info';
+export type ToastKind = 'online' | 'offline' | 'rename' | 'ban' | 'raid_alarm' | 'update' | 'info';
 
 export type ToastCorner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
 
@@ -156,6 +156,7 @@ export interface DesktopAppState {
     monitors: MonitorInfo[];
     notificationsPaused: boolean;
     notificationsSnoozeUntilMs: number | null;
+    banAlertsEnabled: boolean;
     streamerMode: boolean;
     streamerHideOverlay: boolean;
     streamerHideToasts: boolean;

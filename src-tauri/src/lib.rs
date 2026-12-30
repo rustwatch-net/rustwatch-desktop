@@ -325,6 +325,7 @@ impl SharedCore {
             monitors: inner.monitors.clone(),
             notifications_paused: inner.config.notifications_paused,
             notifications_snooze_until_ms: inner.config.notifications_snooze_until_ms,
+            ban_alerts_enabled: inner.config.ban_alerts_enabled,
             streamer_mode: inner.config.streamer_mode,
             streamer_hide_overlay: inner.config.streamer_hide_overlay,
             streamer_hide_toasts: inner.config.streamer_hide_toasts,
@@ -468,6 +469,11 @@ impl SharedCore {
                 ),
                 ToastKind::Rename => (
                     "Tracked Player Renamed".to_string(),
+                    "Streamer Mode active".to_string(),
+                    None,
+                ),
+                ToastKind::Ban => (
+                    "Wipe Player Banned".to_string(),
                     "Streamer Mode active".to_string(),
                     None,
                 ),
@@ -1184,6 +1190,39 @@ fn test_notification(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
 }
 
 #[tauri::command]
+fn set_ban_alerts_enabled(app: AppHandle, core: State<'_, Arc<SharedCore>>, enabled: bool) {
+    {
+        let mut inner = core.lock_inner();
+        inner.config.ban_alerts_enabled = enabled;
+    }
+    core.inner().persist_config();
+    core.emit_state(&app);
+}
+
+#[tauri::command]
+fn test_ban_notification(app: AppHandle, core: State<'_, Arc<SharedCore>>) {
+    let (play_chime, chime_path, chime_vol) = {
+        let inner = core.lock_inner();
+        (
+            inner.config.tracker_sound_enabled,
+            inner.config.tracker_sound_custom_path.clone(),
+            inner.config.tracker_sound_volume,
+        )
+    };
+    core.inner().notify(
+        &app,
+        ToastKind::Ban,
+        "SamplePlayer Was Banned",
+        "Game Ban · Played in your wipe",
+        Some("Sample Tracker".to_string()),
+        false,
+    );
+    if play_chime {
+        core.siren.play_tracker_ping(chime_path, chime_vol);
+    }
+}
+
+#[tauri::command]
 fn set_notification_style(
     app: AppHandle,
     core: State<'_, Arc<SharedCore>>,
@@ -1620,9 +1659,11 @@ fn reset_settings_to_defaults(app: AppHandle, core: State<'_, Arc<SharedCore>>) 
         let mut inner = core.lock_inner();
         let kept_wipe = inner.config.selected_wipe_id.clone();
         let kept_incidents = inner.config.seen_incidents.clone();
+        let kept_bans = inner.config.seen_ban_events.clone();
         let mut next = PersistedConfig::default();
         next.selected_wipe_id = kept_wipe;
         next.seen_incidents = kept_incidents;
+        next.seen_ban_events = kept_bans;
         inner.config = next;
         (inner.config.clone(), inner.caps)
     };
@@ -1747,6 +1788,8 @@ pub fn run() {
             clear_tracker_sound_custom,
             preview_tracker_sound,
             test_notification,
+            set_ban_alerts_enabled,
+            test_ban_notification,
             set_notification_style,
             set_toast_duration,
             set_toast_appearance,

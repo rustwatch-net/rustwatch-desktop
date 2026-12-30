@@ -1621,6 +1621,11 @@ body.toast-body #root {
     border-left-color: color-mix(in srgb, var(--status-info) calc(var(--toast-text-alpha, 1) * 100%), transparent);
 }
 
+.rw-toast-ban {
+    border-color: color-mix(in srgb, var(--warning) calc(var(--toast-bg-alpha, 0.95) * 45%), rgba(255, 255, 255, calc(var(--toast-bg-alpha, 0.95) * 0.14)));
+    border-left-color: color-mix(in srgb, var(--warning) calc(var(--toast-text-alpha, 1) * 100%), transparent);
+}
+
 .rw-toast-update {
     border-color: color-mix(in srgb, var(--success) calc(var(--toast-bg-alpha, 0.95) * 45%), rgba(255, 255, 255, calc(var(--toast-bg-alpha, 0.95) * 0.14)));
     border-left-color: color-mix(in srgb, var(--success) calc(var(--toast-text-alpha, 1) * 100%), transparent);
@@ -1658,6 +1663,7 @@ body.toast-body #root {
 .rw-toast-dot-online { background: var(--success); }
 .rw-toast-dot-offline { background: var(--text-muted); }
 .rw-toast-dot-rename { background: var(--status-info); }
+.rw-toast-dot-ban { background: var(--warning); }
 .rw-toast-dot-update { background: var(--success); }
 .rw-toast-dot-raid_alarm {
     background: var(--danger);
@@ -1677,6 +1683,7 @@ body.toast-body #root {
 .rw-toast-kind-online { color: var(--success); }
 .rw-toast-kind-offline { color: var(--text-muted); }
 .rw-toast-kind-rename { color: var(--status-info); }
+.rw-toast-kind-ban { color: var(--warning); }
 .rw-toast-kind-update { color: var(--success); }
 .rw-toast-kind-raid_alarm { color: var(--danger); }
 
@@ -1772,6 +1779,10 @@ body.toast-body #root {
 
 .rw-toast-rename .rw-toast-progress {
     background: color-mix(in srgb, var(--status-info) 60%, transparent);
+}
+
+.rw-toast-ban .rw-toast-progress {
+    background: color-mix(in srgb, var(--warning) 65%, transparent);
 }
 
 .rw-toast-update .rw-toast-progress {

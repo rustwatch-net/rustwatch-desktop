@@ -68,6 +68,27 @@ struct RaidAlarmEvent {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct BanEventEnvelope {
+    ban: DesktopBanPayload,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopBanPayload {
+    event_id: String,
+    player_name: String,
+    #[serde(default)]
+    tracker_names: Vec<String>,
+    #[serde(default)]
+    ban_types: Vec<String>,
+    #[serde(default)]
+    num_game_bans: u32,
+    #[serde(default)]
+    num_vac_bans: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SourceStatusEvent {
     trackers_available: bool,
     alarms_available: bool,
@@ -435,6 +456,39 @@ async fn handle_sse_event(
             }
             false
         }
+        "ban" => {
+            if let Ok(ev) = serde_json::from_str::<BanEventEnvelope>(data) {
+                let paused = core.is_notifications_paused_now(app);
+                let (should_notify, play_chime, chime_path, chime_vol) = {
+                    let mut inner = core.lock_inner();
+                    let is_new = inner.config.record_ban_event(&ev.ban.event_id);
+                    let enabled = inner.config.ban_alerts_enabled;
+                    let hide_for_streamer =
+                        inner.config.streamer_mode && inner.config.streamer_hide_toasts;
+                    (
+                        is_new && enabled && !paused,
+                        is_new
+                            && enabled
+                            && !paused
+                            && !hide_for_streamer
+                            && inner.config.tracker_sound_enabled,
+                        inner.config.tracker_sound_custom_path.clone(),
+                        inner.config.tracker_sound_volume,
+                    )
+                };
+                core.persist_config();
+                if should_notify {
+                    let title = format!("{} Was Banned", ev.ban.player_name);
+                    let body = format_ban_body(&ev.ban);
+                    let tracker = ev.ban.tracker_names.first().cloned();
+                    core.notify(app, ToastKind::Ban, &title, &body, tracker, false);
+                    if play_chime {
+                        core.siren.play_tracker_ping(chime_path, chime_vol);
+                    }
+                }
+            }
+            false
+        }
         "source_status" => {
             if let Ok(ev) = serde_json::from_str::<SourceStatusEvent>(data) {
                 {
@@ -491,6 +545,39 @@ async fn handle_sse_event(
             true
         }
         _ => false,
+    }
+}
+
+fn format_ban_body(ban: &DesktopBanPayload) -> String {
+    let labels: Vec<&'static str> = ban
+        .ban_types
+        .iter()
+        .filter_map(|t| match t.as_str() {
+            "game" => Some("Game Ban"),
+            "vac" => Some("VAC Ban"),
+            "community" => Some("Community Ban"),
+            "trade" => Some("Trade Ban"),
+            _ => None,
+        })
+        .collect();
+    let kind_text = if labels.is_empty() {
+        "Steam Ban".to_string()
+    } else {
+        labels.join(" · ")
+    };
+    let mut extras: Vec<String> = Vec::new();
+    if ban.num_game_bans > 1 {
+        extras.push(format!("{} game bans", ban.num_game_bans));
+    }
+    if ban.num_vac_bans > 1 {
+        extras.push(format!("{} VAC bans", ban.num_vac_bans));
+    }
+    if !extras.is_empty() {
+        format!("{kind_text} ({})", extras.join(", "))
+    } else if ban.tracker_names.is_empty() {
+        format!("{kind_text} · Played in your wipe")
+    } else {
+        kind_text
     }
 }
 
