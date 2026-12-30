@@ -985,7 +985,7 @@ export function SettingsApp() {
                                         <ToggleSwitch
                                             checked={state.banAlertsEnabled ?? true}
                                             label="Wipe Ban Alerts"
-                                            hint="Notify when a tracked or attested player from your wipe receives a new Steam ban."
+                                            hint="Notify when a tracked or attested player from your wipe receives a new Game Ban."
                                             onChange={(checked) =>
                                                 void invoke('set_ban_alerts_enabled', {
                                                     enabled: checked,

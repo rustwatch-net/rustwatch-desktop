@@ -80,11 +80,7 @@ struct DesktopBanPayload {
     #[serde(default)]
     tracker_names: Vec<String>,
     #[serde(default)]
-    ban_types: Vec<String>,
-    #[serde(default)]
     num_game_bans: u32,
-    #[serde(default)]
-    num_vac_bans: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -549,35 +545,15 @@ async fn handle_sse_event(
 }
 
 fn format_ban_body(ban: &DesktopBanPayload) -> String {
-    let labels: Vec<&'static str> = ban
-        .ban_types
-        .iter()
-        .filter_map(|t| match t.as_str() {
-            "game" => Some("Game Ban"),
-            "vac" => Some("VAC Ban"),
-            "community" => Some("Community Ban"),
-            "trade" => Some("Trade Ban"),
-            _ => None,
-        })
-        .collect();
-    let kind_text = if labels.is_empty() {
-        "Steam Ban".to_string()
+    let base = if ban.num_game_bans > 1 {
+        format!("Game Ban ({} total)", ban.num_game_bans)
     } else {
-        labels.join(" · ")
+        "Game Ban".to_string()
     };
-    let mut extras: Vec<String> = Vec::new();
-    if ban.num_game_bans > 1 {
-        extras.push(format!("{} game bans", ban.num_game_bans));
-    }
-    if ban.num_vac_bans > 1 {
-        extras.push(format!("{} VAC bans", ban.num_vac_bans));
-    }
-    if !extras.is_empty() {
-        format!("{kind_text} ({})", extras.join(", "))
-    } else if ban.tracker_names.is_empty() {
-        format!("{kind_text} · Played in your wipe")
+    if ban.tracker_names.is_empty() {
+        format!("{base} · Played in your wipe")
     } else {
-        kind_text
+        base
     }
 }
 
